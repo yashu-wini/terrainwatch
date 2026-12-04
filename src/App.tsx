@@ -522,6 +522,107 @@ export function App() {
       {/* Subtle center reticle during active Slope Watch */}
       {mode === 'slope-watch' && !paused && <div className="crosshair" aria-hidden="true" />}
 
+      {/* Live Evacuation Compass Arrow & Actionable Alert Pill */}
+      {mode === 'slope-watch' && !paused && simulation.landslide.phase !== 'monitoring' && (
+        <aside
+          className={`evac-guide-pill ${
+            slopeTelemetry.shelterReached
+              ? 'severity-safe'
+              : slopeTelemetry.caughtByHazard ||
+                  slopeTelemetry.hazardStatus === 'sliding' ||
+                  slopeTelemetry.evacuationGuidance?.routeStatus === 'entering-flow-path' ||
+                  slopeTelemetry.evacuationGuidance?.routeStatus === 'unsafe-valley-stream'
+                ? 'severity-danger'
+                : ''
+          }`}
+          aria-live="polite"
+        >
+          <div className="evac-compass" aria-hidden="true">
+            {slopeTelemetry.shelterReached ? (
+              '✓'
+            ) : slopeTelemetry.caughtByHazard ? (
+              '!'
+            ) : slopeTelemetry.evacuationGuidance?.recommendedTarget === 'shelter-in-place' ? (
+              '⌂'
+            ) : (
+              <svg
+                className="evac-arrow-svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                style={{
+                  transform: `rotate(${slopeTelemetry.evacuationArrowDeg ?? 0}deg)`,
+                }}
+              >
+                <path
+                  d="M12 3L19.5 11.5H14.5V21H9.5V11.5H4.5L12 3Z"
+                  fill="currentColor"
+                />
+              </svg>
+            )}
+          </div>
+          <div className="evac-text-col">
+            <div className="evac-action-title">
+              {slopeTelemetry.caughtByHazard
+                ? 'CAUGHT IN DEBRIS — Press Reset Pos to relocate safely'
+                : slopeTelemetry.shelterReached
+                  ? `SAFE GROUND REACHED (${slopeTelemetry.recommendedShelterId.toUpperCase()})`
+                  : slopeTelemetry.evacuationGuidance?.recommendedTarget === 'shelter-in-place'
+                    ? 'STAY INSIDE HOUSE #2 — Move away from hillside wall'
+                    : `${(slopeTelemetry.evacuationTurnLabel ?? 'HEAD TO SAFETY').toUpperCase()} → ${
+                        slopeTelemetry.evacuationGuidance?.actionInstruction ??
+                        `EVACUATE TO ${slopeTelemetry.recommendedShelterId.toUpperCase()} (${slopeTelemetry.distanceToRecommendedShelterMeters} m)`
+                      }`}
+            </div>
+            <div className="evac-action-sub">
+              {slopeTelemetry.caughtByHazard
+                ? 'Active slide runout reached your position.'
+                : slopeTelemetry.shelterReached
+                  ? 'Stay clear of the slope & channels until authorities issue an all-clear.'
+                  : slopeTelemetry.evacuationGuidance?.recommendedTarget === 'shelter-in-place'
+                    ? 'Outdoor paths cross the active slide/drainage corridor. Shelter beneath sturdy furniture.'
+                    : 'Follow the glowing green ground arrows — do not cross muddy gullies or blocked road.'}
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {mode === 'road-watch' &&
+        !paused &&
+        (roadTelemetry.assistedHaltedForHazard ||
+          roadTelemetry.blockedAhead ||
+          roadTelemetry.roadCondition !== 'clear') && (
+          <aside
+            className={`evac-guide-pill ${
+              roadTelemetry.assistedHaltedForHazard || roadTelemetry.blockedAhead
+                ? 'severity-danger'
+                : ''
+            }`}
+            aria-live="polite"
+          >
+            <div className="evac-compass" aria-hidden="true">
+              {roadTelemetry.assistedHaltedForHazard || roadTelemetry.blockedAhead ? '!' : '⚠'}
+            </div>
+            <div className="evac-text-col">
+              <div className="evac-action-title">
+                {roadTelemetry.assistedHaltedForHazard
+                  ? 'VEHICLE HALTED — Road blocked by landslide debris ahead'
+                  : roadTelemetry.blockedAhead
+                    ? `STOP NOW — Road blocked ${roadTelemetry.distanceToRoadHazardMeters} m ahead`
+                    : roadTelemetry.roadCondition === 'muddy-slick'
+                      ? 'SLOW DOWN — Mud & water crossing road ahead'
+                      : 'CAUTION — Cracked & unstable pavement ahead'}
+              </div>
+              <div className="evac-action-sub">
+                {roadTelemetry.assistedHaltedForHazard
+                  ? 'Do not force passage through debris. Switch to Manual (M) and reverse (S) if needed.'
+                  : roadTelemetry.blockedAhead
+                    ? 'Hold position or reverse (S) away from the roadcut bank — never drive into moving debris.'
+                    : 'Reduce speed and watch the upslope cut face for falling boulders or trees.'}
+              </div>
+            </div>
+          </aside>
+        )}
+
       {/* Pause modal overlay */}
       {mode !== 'overview' && paused && (
         <section className="pause-overlay" role="dialog" aria-label="Experience paused">

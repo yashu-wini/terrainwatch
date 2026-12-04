@@ -21,6 +21,7 @@ import {
 } from '../gameplay';
 import {
   DebrisMovementModule,
+  EvacuationArrowsModule,
   HydrologyResponseModule,
   MonsoonAtmosphere,
   NearPathCracksModule,
@@ -242,6 +243,14 @@ export function TerrainScene({
         simulation={displaySimulation}
         getLiveSimulation={() => liveObservedSimRef.current}
         observerPoseRef={mode === 'road-watch' ? roadObserverPoseRef : slopeObserverPosRef}
+        heightfield={heightfield}
+        layout={layout}
+      />
+      <EvacuationArrowsModule
+        mode={mode}
+        paused={paused}
+        landslide={displaySimulation.landslide}
+        observerPoseRef={slopeObserverPosRef}
         heightfield={heightfield}
         layout={layout}
       />

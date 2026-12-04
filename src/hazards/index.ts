@@ -2,6 +2,10 @@ export { MonsoonAtmosphere, type MonsoonAtmosphereProps } from './MonsoonAtmosph
 export { WarningCues, type WarningCuesProps } from './WarningCues';
 export { NearPathCracksModule, type NearPathCracksModuleProps } from './NearPathCracksModule';
 export {
+  EvacuationArrowsModule,
+  type EvacuationArrowsModuleProps,
+} from './EvacuationArrowsModule';
+export {
   stepNearPathCracks,
   type NearPathCrackAnchor,
   type NearPathCrackContext,

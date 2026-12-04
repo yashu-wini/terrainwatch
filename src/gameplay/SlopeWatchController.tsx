@@ -4,6 +4,7 @@ import { DEFAULT_WORLD_LAYOUT, type WorldLayoutConfig } from '../config/worldLay
 import type { EnvironmentPlacements } from '../environment/placementRules';
 import type { ObservationLogger } from '../observation';
 import {
+  computeRelativeEvacuationBearing,
   evaluateActiveSpatialDangerWarning,
   evaluateEvacuationGuidance,
   type EvacuationGuidanceResult,
@@ -37,6 +38,8 @@ export interface SlopeWatchTelemetry {
   readonly speedMultiplier: number;
   readonly nearestEventDistanceMeters: number;
   readonly rumblePan: number;
+  readonly evacuationArrowDeg?: number;
+  readonly evacuationTurnLabel?: string;
   readonly evacuationGuidance?: EvacuationGuidanceResult;
   readonly spatialDangerWarning?: SpatialDangerWarning | null;
 }
@@ -126,6 +129,8 @@ export function SlopeWatchController({
       speedMultiplier: 1,
       nearestEventDistanceMeters: 999,
       rumblePan: 0,
+      evacuationArrowDeg: 0,
+      evacuationTurnLabel: 'Go Straight Ahead',
       evacuationGuidance: guidance,
     });
 
@@ -299,7 +304,9 @@ export function SlopeWatchController({
     camera.rotation.set(updated.pitch, updated.yaw, tremorRoll, 'YXZ');
 
     telemetryAccumRef.current += delta;
-    if (telemetryAccumRef.current >= 0.15) {
+    const telemetryInterval =
+      landslideRef.current && landslideRef.current.phase !== 'monitoring' ? 0.08 : 0.15;
+    if (telemetryAccumRef.current >= telemetryInterval) {
       telemetryAccumRef.current = 0;
       const curLs = landslideRef.current;
       const distFail = curLs
@@ -325,6 +332,15 @@ export function SlopeWatchController({
             layout,
           )
         : undefined;
+      const bearing = guidance?.targetPoint
+        ? computeRelativeEvacuationBearing(
+            updated.x,
+            updated.z,
+            updated.yaw,
+            guidance.targetPoint.x,
+            guidance.targetPoint.z,
+          )
+        : null;
       const spatialDangerWarning = curLs
         ? evaluateActiveSpatialDangerWarning('slope-watch', updated.x, updated.z, 0, {
             landslide: curLs,
@@ -349,6 +365,8 @@ export function SlopeWatchController({
         speedMultiplier: updated.speedMultiplier ?? 1,
         nearestEventDistanceMeters: updated.nearestHazardEventDistanceMeters ?? 999,
         rumblePan,
+        evacuationArrowDeg: bearing?.arrowRotationDeg,
+        evacuationTurnLabel: bearing?.turnLabel,
         evacuationGuidance: guidance,
         spatialDangerWarning,
       });

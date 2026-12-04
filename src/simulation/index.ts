@@ -27,11 +27,13 @@ export {
 export { createInitialLandslideState, stepLandslideState } from './landslideModel';
 export {
   GSI_AUTHORITY_NOTE,
+  computeRelativeEvacuationBearing,
   evaluateCandidateShelters,
   evaluateEvacuationGuidance,
   type EvacuationGuidanceResult,
   type EvacuationRouteStatus,
   type EvacuationTargetId,
+  type RelativeEvacuationBearing,
   type RouteAssessment,
   type ShelterEvaluationResult,
 } from './shelterEvaluation';

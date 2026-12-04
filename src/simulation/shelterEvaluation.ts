@@ -49,7 +49,16 @@ export interface EvacuationGuidanceResult {
   readonly guidanceTitle: string;
   readonly guidanceDetail: string;
   readonly authorityNote: string;
+  readonly targetPoint?: { readonly x: number; readonly z: number } | null;
+  readonly actionInstruction?: string;
   readonly candidateRoutes: readonly RouteAssessment[];
+}
+
+export interface RelativeEvacuationBearing {
+  /** Screen-space clockwise degrees where 0 = straight ahead, +90 = right, -90 = left, 180 = behind. */
+  readonly arrowRotationDeg: number;
+  readonly turnLabel: string;
+  readonly distanceMeters: number;
 }
 
 export const GSI_AUTHORITY_NOTE =
@@ -266,6 +275,8 @@ export function evaluateEvacuationGuidance(
       guidanceDetail:
         'Move to the side of House #2 farthest from the hillside, shelter beneath sturdy furniture, protect your head, and wait for official clearance before stepping out.',
       authorityNote: GSI_AUTHORITY_NOTE,
+      targetPoint: null,
+      actionInstruction: 'STAY INSIDE HOUSE #2 — Shelter away from the north hillside wall',
       candidateRoutes,
     };
   }
@@ -282,15 +293,33 @@ export function evaluateEvacuationGuidance(
       guidanceDetail:
         'Validated clear of failure runout, gullies, and downstream valley. Do not return to the slide area after initial movement as secondary failures can occur.',
       authorityNote: GSI_AUTHORITY_NOTE,
+      targetPoint: null,
+      actionInstruction: `SAFE ZONE REACHED (${reachedTarget.candidateId.toUpperCase()}) — Stay here until cleared`,
       candidateRoutes,
     };
   }
 
   if (safeReachable.length === 0) {
+    // Compute lateral perpendicular vector pointing away from the slide centerline
+    const axisX = zone.toeX - zone.crownX;
+    const axisZ = zone.toeZ - zone.crownZ;
+    const axisLen = Math.max(1e-4, Math.hypot(axisX, axisZ));
+    let perpX = -axisZ / axisLen;
+    let perpZ = axisX / axisLen;
+    const awayX = playerX - zone.midX;
+    const awayZ = playerZ - zone.midZ;
+    if (perpX * awayX + perpZ * awayZ < 0) {
+      perpX = -perpX;
+      perpZ = -perpZ;
+    }
+    const latX = playerX + perpX * 40;
+    const latZ = playerZ + perpZ * 40;
+    const latDir = describeDirection(playerX, playerZ, latX, latZ);
+
     return {
       recommendedTarget: 'lateral-high-ground',
       recommendedName: 'Move Laterally Away from Flow Path',
-      distanceToTargetMeters: 0,
+      distanceToTargetMeters: 40,
       routeStatus: inActiveFlowOrStream ? 'entering-flow-path' : 'shelter-in-place-guidance',
       safeRouteAvailable: false,
       hazardDirectionHint: `Slide & debris path lie ${hazardDir}.`,
@@ -298,6 +327,8 @@ export function evaluateEvacuationGuidance(
       guidanceDetail:
         'Move quickly perpendicular to the gully/debris flow onto stable side-slope ground; avoid crossing streams, gullies, or the slope toe.',
       authorityNote: GSI_AUTHORITY_NOTE,
+      targetPoint: { x: latX, z: latZ },
+      actionInstruction: `MOVE ${latDir.toUpperCase()} SIDEWAYS — Exit the landslide flow path`,
       candidateRoutes,
     };
   }
@@ -337,6 +368,55 @@ export function evaluateEvacuationGuidance(
     guidanceTitle,
     guidanceDetail: `${guidanceDetail} Do not return to the slide area after movement.`,
     authorityNote: GSI_AUTHORITY_NOTE,
+    targetPoint: { x: targetArea.center.x, z: targetArea.center.z },
+    actionInstruction: `EVACUATE ${escDir.toUpperCase()} TO ${chosen.candidateId.toUpperCase()} (${chosen.distanceMeters} m)`,
     candidateRoutes,
+  };
+}
+
+/**
+ * Computes relative screen-space arrow rotation and human-readable turn cue
+ * from a Slope Watch observer's (x, z, yaw) toward an evacuation destination.
+ */
+export function computeRelativeEvacuationBearing(
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  targetX: number,
+  targetZ: number,
+): RelativeEvacuationBearing {
+  const dx = targetX - playerX;
+  const dz = targetZ - playerZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4) {
+    return { arrowRotationDeg: 0, turnLabel: 'Arrived', distanceMeters: 0 };
+  }
+
+  const fwdX = -Math.sin(playerYaw);
+  const fwdZ = -Math.cos(playerYaw);
+  const rightX = Math.cos(playerYaw);
+  const rightZ = -Math.sin(playerYaw);
+
+  const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
+  const rightDot = (dx * rightX + dz * rightZ) / dist;
+  const angleRad = Math.atan2(rightDot, forwardDot);
+  const deg = Math.round((angleRad * 180) / Math.PI);
+
+  let turnLabel = 'Go Straight Ahead';
+  const absDeg = Math.abs(deg);
+  if (absDeg <= 22) {
+    turnLabel = 'Go Straight Ahead';
+  } else if (absDeg <= 62) {
+    turnLabel = deg > 0 ? 'Bear Right' : 'Bear Left';
+  } else if (absDeg <= 125) {
+    turnLabel = deg > 0 ? 'Turn Right' : 'Turn Left';
+  } else {
+    turnLabel = 'Turn Around (Behind You)';
+  }
+
+  return {
+    arrowRotationDeg: deg,
+    turnLabel,
+    distanceMeters: Math.round(dist),
   };
 }

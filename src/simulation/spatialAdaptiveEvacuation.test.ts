@@ -22,6 +22,7 @@ import {
   adaptSimulationEventsForObserver,
   adaptSimulationEventsForRoadWatch,
   computeClosestActiveEventDistance,
+  computeRelativeEvacuationBearing,
   createSimulationState,
   evaluateActiveSpatialDangerWarning,
   evaluateEvacuationGuidance,
@@ -388,5 +389,28 @@ describe('Spatially Adaptive Landslide Experience, Terrain Feedback & GSI Evacua
     );
     expect(indoorCutOffGuidance.recommendedTarget).toBe('shelter-in-place');
     expect(indoorCutOffGuidance.routeStatus).toBe('shelter-in-place-guidance');
+    expect(indoorCutOffGuidance.targetPoint).toBeNull();
+    expect(westGuidance.targetPoint).toEqual({
+      x: layout.candidateAreas[0].center.x,
+      z: layout.candidateAreas[0].center.z,
+    });
+    expect(westGuidance.actionInstruction).toContain('AREA-A');
+
+    // Relative bearing checks (yaw = 0 faces North -Z)
+    const ahead = computeRelativeEvacuationBearing(0, 0, 0, 0, -50);
+    expect(ahead.arrowRotationDeg).toBe(0);
+    expect(ahead.turnLabel).toBe('Go Straight Ahead');
+
+    const right = computeRelativeEvacuationBearing(0, 0, 0, 50, 0);
+    expect(right.arrowRotationDeg).toBe(90);
+    expect(right.turnLabel).toBe('Turn Right');
+
+    const left = computeRelativeEvacuationBearing(0, 0, 0, -50, 0);
+    expect(left.arrowRotationDeg).toBe(-90);
+    expect(left.turnLabel).toBe('Turn Left');
+
+    const behind = computeRelativeEvacuationBearing(0, 0, 0, 0, 50);
+    expect(Math.abs(behind.arrowRotationDeg)).toBe(180);
+    expect(behind.turnLabel).toContain('Turn Around');
   });
 });
