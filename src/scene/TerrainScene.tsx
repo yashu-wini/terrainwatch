@@ -38,6 +38,8 @@ import {
   type AdaptedCueAnchor,
   type SimulationState,
 } from '../simulation';
+import { projectOntoPolyline } from '../terrain/mathHelpers';
+import { sampleTerrainHeight } from '../terrain/terrainGrid';
 import { TerrainMesh } from '../terrain/TerrainMesh';
 import type { TerrainHeightfield } from '../terrain/terrainTypes';
 import { OrbitCameraControls } from './OrbitCameraControls';
@@ -57,6 +59,8 @@ export interface TerrainSceneProps {
   readonly assistedSpeedKmh: number;
   readonly resetToken: number;
   readonly roadCameraResetToken: number;
+  readonly roadKachhaEscapeToken?: number;
+  readonly slopeViewToggleToken?: number;
   readonly onPauseChange: (paused: boolean) => void;
   readonly onPointerLockChange: (locked: boolean) => void;
   readonly onRoadDriveModeChange: (driveMode: RoadDriveMode) => void;
@@ -84,6 +88,8 @@ export function TerrainScene({
   assistedSpeedKmh,
   resetToken,
   roadCameraResetToken,
+  roadKachhaEscapeToken = 0,
+  slopeViewToggleToken = 0,
   onPauseChange,
   onPointerLockChange,
   onRoadDriveModeChange,
@@ -132,6 +138,8 @@ export function TerrainScene({
         active: false,
         muted: audioMuted,
       });
+      audioControllerRef?.current?.updateWaterStream(0, 0, 0, 0, false, audioMuted);
+      audioControllerRef?.current?.updateSlopeFootsteps(false, false, false, false, false, audioMuted);
     }
   }, [audioControllerRef, audioMuted, mode, paused]);
 
@@ -175,6 +183,34 @@ export function TerrainScene({
         active: true,
         muted: audioMuted,
       });
+
+      // Quiet water stream ambient loop anchored to nearest stream point from active listener
+      const streams = [
+        layout.streams.mainSlopeGully,
+        layout.streams.eastSlopeGully,
+        layout.streams.westernTributary,
+        layout.streams.downstreamRavineAndValley,
+      ];
+      let nearestX = -15;
+      let nearestZ = 45;
+      let bestDist = Infinity;
+      for (const s of streams) {
+        const p = projectOntoPolyline(camera.position.x, camera.position.z, s);
+        if (p.distance < bestDist) {
+          bestDist = p.distance;
+          nearestX = p.closestX;
+          nearestZ = p.closestZ;
+        }
+      }
+      const nearestY = sampleTerrainHeight(heightfield, nearestX, nearestZ);
+      audio.updateWaterStream(
+        nearestX,
+        nearestY,
+        nearestZ,
+        observedState.rainfall.intensityMmHr,
+        true,
+        audioMuted,
+      );
     }
 
     syncAccumRef.current += delta;
@@ -214,7 +250,16 @@ export function TerrainScene({
 
       {/* Shared persistent environment */}
       <TerrainMesh heightfield={heightfield} layout={layout} />
-      <RoadAndCrossings heightfield={heightfield} layout={layout} />
+      <RoadAndCrossings
+        heightfield={heightfield}
+        layout={layout}
+        bridgeFailure={displaySimulation.landslide.bridgeFailure}
+        hazardActive={
+          displaySimulation.landslide.phase !== 'monitoring' ||
+          displaySimulation.landslide.roadDamage.blocked ||
+          displaySimulation.landslide.bridgeFailure.status !== 'intact'
+        }
+      />
       <StreamNetwork
         heightfield={heightfield}
         layout={layout}
@@ -296,9 +341,12 @@ export function TerrainScene({
           landslide={displaySimulation.landslide}
           rainfall={displaySimulation.rainfall}
           events={displaySimulation.events}
+          audioControllerRef={audioControllerRef}
+          audioMuted={audioMuted}
           observationLogger={observationLogger}
           paused={paused}
           resetToken={resetToken}
+          viewToggleToken={slopeViewToggleToken}
           onPositionUpdate={(x, z, yaw) => {
             slopeObserverPosRef.current.x = x;
             slopeObserverPosRef.current.z = z;
@@ -315,6 +363,7 @@ export function TerrainScene({
           layout={layout}
           landslide={displaySimulation.landslide}
           events={displaySimulation.events}
+          seed={displaySimulation.seed}
           getLiveLandslide={() => liveObservedSimRef.current.landslide}
           getLiveEvents={() => liveObservedSimRef.current.events}
           observationLogger={observationLogger}
@@ -323,6 +372,7 @@ export function TerrainScene({
           assistedSpeedKmh={assistedSpeedKmh}
           resetToken={resetToken}
           cameraResetToken={roadCameraResetToken}
+          kachhaEscapeToken={roadKachhaEscapeToken}
           onVehicleRouteUpdate={(arc) => {
             roadObserverArcRef.current = arc;
           }}

@@ -55,6 +55,134 @@ export const VILLAGE_LANE_POINTS = [
   { x: 78, y: 12.6, z: 149 },
 ] as const;
 
+export interface KachhaTrackPoint {
+  readonly x: number;
+  readonly z: number;
+}
+
+export interface KachhaTrackSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly halfWidthMeters: number;
+  readonly leadsToValidatedShelter: 'area-a' | 'area-b' | null;
+  readonly destinationNote: string;
+  readonly points: readonly KachhaTrackPoint[];
+}
+
+/**
+ * Unpaved, terrain-following rural earth escape tracks connecting settlement/road
+ * corridors to safer lateral foothill terrain or Candidate Shelters without
+ * crossing active gullies, streams, or the Region 1 landslide runout.
+ */
+export const KACHHA_TRACKS: readonly KachhaTrackSpec[] = [
+  {
+    id: 'kachha-pre-landslide-escape',
+    name: 'Pre-Landslide Kachha Escape (W2–W2b Bypass)',
+    description:
+      'Drivable unpaved mountain cutoff branching south right before the W3–W5 landslide zone to join the western ridge escape route.',
+    halfWidthMeters: 1.45,
+    leadsToValidatedShelter: null,
+    destinationNote:
+      'Exits W2–W2b immediately before the W3–W5 failure zone and merges onto Western Ridge Escape Footpath clear of Region 1 runout and westernTributary.',
+    points: [
+      { x: -78, z: -20 },
+      { x: -75, z: -8 },
+      { x: -72, z: 6 },
+      { x: -72, z: 24 },
+      { x: -74, z: 46 },
+      { x: -78, z: 70 },
+    ],
+  },
+  {
+    id: 'kachha-settlement-area-b',
+    name: 'Lower Village to Area B Foothill Track',
+    description:
+      'Unpaved earth track looping from the settlement lane south of houses and plantation up to Candidate Area B.',
+    halfWidthMeters: 1.25,
+    leadsToValidatedShelter: 'area-b',
+    destinationNote:
+      'Reaches Candidate Area B (validated safe elevated pad outside runout and stream channels, when route ahead is clear).',
+    points: [
+      { x: 78, z: 149 },
+      { x: 66, z: 159 },
+      { x: 64, z: 176 },
+      { x: 68, z: 194 },
+      { x: 82, z: 206 },
+      { x: 104, z: 207 },
+      { x: 126, z: 202 },
+      { x: 144, z: 190 },
+      { x: 152, z: 174 },
+      { x: 148, z: 158 },
+      { x: 135, z: 145 },
+    ],
+  },
+  {
+    id: 'kachha-west-ridge-spur',
+    name: 'Western Ridge Escape Footpath',
+    description:
+      'Lateral unpaved footpath running south from the W2 overlook strictly west of westernTributary to the lower SW road extension.',
+    halfWidthMeters: 1.15,
+    leadsToValidatedShelter: null,
+    destinationNote:
+      'Adjusted west of the sketch center line to avoid crossing westernTributary; reaches unvalidated lower-valley road junction clear of slide runout.',
+    points: [
+      { x: -85, z: -18 },
+      { x: -84, z: -8 },
+      { x: -80, z: 6 },
+      { x: -76, z: 24 },
+      { x: -76, z: 46 },
+      { x: -80, z: 70 },
+      { x: -78, z: 96 },
+      { x: -73, z: 125 },
+      { x: -68, z: 158 },
+      { x: -65, z: 195 },
+      { x: -66, z: 233 },
+    ],
+  },
+  {
+    id: 'kachha-sw-foothill-area-a',
+    name: 'Southwest Foothill Switchback to Area A',
+    description:
+      'Worn uphill earth switchback linking the southern valley road extension onto the Candidate Area A spur clearing.',
+    halfWidthMeters: 1.15,
+    leadsToValidatedShelter: 'area-a',
+    destinationNote:
+      'Reaches Candidate Area A (validated safe western clearing when lower-valley approach is unobstructed).',
+    points: [
+      { x: -134, z: 231 },
+      { x: -136, z: 204 },
+      { x: -144, z: 174 },
+      { x: -158, z: 144 },
+      { x: -176, z: 118 },
+      { x: -188, z: 94 },
+      { x: -166, z: 76 },
+      { x: -138, z: 56 },
+      { x: -148, z: 48 },
+      { x: -160, z: 35 },
+    ],
+  },
+] as const;
+
+export const KACHHA_TURNOFF_SIGNS = [
+  {
+    id: 'turnoff-pre-landslide',
+    x: -81.0,
+    z: -16.5,
+    yaw: 0.45,
+    title: 'KACHHA ESCAPE',
+    subtitle: 'Bypass Landslide',
+  },
+  {
+    id: 'turnoff-pre-bridge-settlement',
+    x: 18.5,
+    z: 131.5,
+    yaw: -1.15,
+    title: 'KACHHA DETOUR',
+    subtitle: 'Bridge Ahead -> Area B',
+  },
+] as const;
+
 export const HOUSE_ROAD_MIN_CLEARANCE = 13.0;
 export const HOUSE_LANE_MIN_CLEARANCE = 8.0;
 

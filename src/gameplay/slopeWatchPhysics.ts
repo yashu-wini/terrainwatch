@@ -29,8 +29,12 @@ import type {
 } from './types';
 
 export const SLOPE_WATCH_EYE_HEIGHT = 1.7;
+export const SLOPE_WATCH_CROUCH_EYE_HEIGHT = 1.05;
 export const SLOPE_WATCH_WALK_SPEED = 5.5;
 export const SLOPE_WATCH_SPRINT_SPEED = 8.5;
+export const SLOPE_WATCH_CROUCH_SPEED_MULT = 0.58;
+export const SLOPE_WATCH_JUMP_VELOCITY = 5.6;
+export const SLOPE_WATCH_GRAVITY = 16.5;
 export const SLOPE_WATCH_PLAYER_RADIUS = 0.45;
 export const SLOPE_WATCH_MAX_UPHILL_SLOPE_DEG = 38;
 export const SLOPE_WATCH_MAX_ANY_SLOPE_DEG = 46;
@@ -201,6 +205,15 @@ export function createInitialSlopeWatchState(
     terrainFootState: 'stable',
     speedMultiplier: 1,
     nearestHazardEventDistanceMeters: 999,
+    groundY,
+    verticalOffset: 0,
+    verticalVelocity: 0,
+    isGrounded: true,
+    isJumping: false,
+    isCrouching: false,
+    isClimbing: false,
+    slopeAngleDeg: sampleTerrainSlopeDegrees(heightfield, spawn.x, spawn.z),
+    stridePhase: 0,
   };
 }
 
@@ -442,6 +455,62 @@ export function evaluateSlopeTerrainFeedback(
   };
 }
 
+interface MudSludgeZone {
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+}
+
+/**
+ * Collects active deep mud-sludge puddles and muddy runoff pools that pedestrians
+ * cannot walk past through (allowing backing out onto firm ground).
+ */
+export function evaluateMudSludgeZones(
+  landslide?: LandslideState,
+  events?: readonly SimulationEvent[],
+): MudSludgeZone[] {
+  const zones: MudSludgeZone[] = [];
+
+  if (events) {
+    for (const evt of events) {
+      if (evt.status !== 'active' && evt.status !== 'completed') continue;
+      if (
+        (evt.type === 'mud-accumulation' || evt.type === 'road-water-crossing') &&
+        evt.progress >= 0.2
+      ) {
+        const r = 3.2 * clamp(evt.progress, 0.45, 1);
+        zones.push({ x: evt.location.x, z: evt.location.z, radius: r });
+        if (evt.secondaryLocation) {
+          zones.push({ x: evt.secondaryLocation.x, z: evt.secondaryLocation.z, radius: r * 0.85 });
+        }
+      }
+    }
+  }
+
+  if (landslide) {
+    const rd = landslide.roadDamage;
+    if (rd.mudCoverage >= 0.35) {
+      zones.push({
+        x: rd.affectedCenterX,
+        z: rd.affectedCenterZ,
+        radius: 5.5 * clamp(rd.mudCoverage, 0.45, 1),
+      });
+    }
+    if (rd.culvertOverflowOnRoad >= 0.3) {
+      zones.push({
+        x: landslide.failureZone.culvertX,
+        z: landslide.failureZone.culvertZ,
+        radius: 4.8 * clamp(rd.culvertOverflowOnRoad, 0.45, 1),
+      });
+    }
+    if (landslide.bridgeFailure && landslide.bridgeFailure.sludgeSurgeIntensity >= 0.35) {
+      zones.push({ x: -12.85, z: 178.09, radius: 7.5 });
+    }
+  }
+
+  return zones;
+}
+
 export function stepSlopeWatchPlayer(
   state: SlopeWatchState,
   input: SlopeWatchInput,
@@ -487,12 +556,24 @@ export function stepSlopeWatchPlayer(
   const moveZ = fwdZ * input.forward + rightZ * input.strafe;
   const moveMag = Math.hypot(moveX, moveZ);
 
+  let verticalOffset = state.verticalOffset ?? 0;
+  let verticalVelocity = state.verticalVelocity ?? 0;
+  let isGrounded = state.isGrounded ?? verticalOffset <= 0.01;
+  const isCrouching = Boolean(input.crouch) && !alreadyCaught;
+
+  if (!alreadyCaught && input.jump && isGrounded && !isCrouching && dt > 0) {
+    verticalVelocity = SLOPE_WATCH_JUMP_VELOCITY;
+    isGrounded = false;
+  }
+
   let nextX = state.x;
   let nextZ = state.z;
+  const prevGroundY = state.groundY ?? sampleTerrainHeight(heightfield, state.x, state.z);
 
   if (!alreadyCaught && moveMag > 1e-4 && dt > 0) {
     const baseSpeed = input.sprint ? SLOPE_WATCH_SPRINT_SPEED : SLOPE_WATCH_WALK_SPEED;
-    const speed = baseSpeed * terrainFeedback.speedMultiplier;
+    const crouchMult = isCrouching ? SLOPE_WATCH_CROUCH_SPEED_MULT : 1;
+    const speed = baseSpeed * terrainFeedback.speedMultiplier * crouchMult;
     const stepX = (moveX / moveMag) * speed * dt;
     const stepZ = (moveZ / moveMag) * speed * dt;
 
@@ -548,6 +629,36 @@ export function stepSlopeWatchPlayer(
       nextX = clampedX;
       nextZ = clampedZ;
     }
+
+    // Prevent walking past through deep mud sludge pools while always allowing stepping back out
+    const mudZones = evaluateMudSludgeZones(landslide, events);
+    for (const mud of mudZones) {
+      const prevD = Math.hypot(state.x - mud.x, state.z - mud.z);
+      const nextD = Math.hypot(nextX - mud.x, nextZ - mud.z);
+      if (nextD < mud.radius) {
+        if (prevD < mud.radius) {
+          // Already touching mud rim: allow backing away, block pushing deeper through
+          if (nextD < prevD) {
+            nextX = state.x;
+            nextZ = state.z;
+          }
+        } else if (nextD > 1e-4) {
+          nextX = mud.x + ((nextX - mud.x) / nextD) * mud.radius;
+          nextZ = mud.z + ((nextZ - mud.z) / nextD) * mud.radius;
+        } else {
+          nextX = state.x;
+          nextZ = state.z;
+        }
+      }
+    }
+  }
+
+  if (alreadyCaught) {
+    nextX = state.x;
+    nextZ = state.z;
+    verticalOffset = 0;
+    verticalVelocity = 0;
+    isGrounded = true;
   }
 
   let groundY = sampleTerrainHeight(heightfield, nextX, nextZ);
@@ -570,7 +681,7 @@ export function stepSlopeWatchPlayer(
 
   // Hazard exposure, caught consequence, and designated safe shelter completion
   let hazardExposureSeconds = state.hazardExposureSeconds ?? 0;
-  let hazardStatus: SlopeWatchState['hazardStatus'] = 'safe';
+  let hazardStatus: SlopeWatchState['hazardStatus'] = alreadyCaught ? 'caught' : 'safe';
   let vibrationIntensity = 0;
   const targetShelter =
     layout.candidateAreas.find((a) => a.id === (landslide?.recommendedShelterId ?? 'area-a')) ??
@@ -621,8 +732,32 @@ export function stepSlopeWatchPlayer(
     }
   }
 
-  const targetEyeY = groundY + SLOPE_WATCH_EYE_HEIGHT;
-  const smoothY = dt > 0 ? lerp(state.y, targetEyeY, 1 - Math.exp(-16 * dt)) : targetEyeY;
+  if (dt > 0 && !isGrounded) {
+    verticalOffset += verticalVelocity * dt;
+    verticalVelocity -= SLOPE_WATCH_GRAVITY * dt;
+    if (verticalOffset <= 0) {
+      verticalOffset = 0;
+      verticalVelocity = 0;
+      isGrounded = true;
+    }
+  }
+
+  const slopeAngleDeg = sampleTerrainSlopeDegrees(heightfield, nextX, nextZ);
+  const isClimbing =
+    !alreadyCaught &&
+    !isCrouching &&
+    moveMag > 1e-4 &&
+    (slopeAngleDeg >= 10 || groundY > prevGroundY + 0.015);
+  const strideStep =
+    moveMag > 1e-4 && dt > 0 && isGrounded
+      ? dt * (input.sprint ? 11.5 : isCrouching ? 5.2 : isClimbing ? 8.8 : 7.8)
+      : 0;
+  const stridePhase = ((state.stridePhase ?? 0) + strideStep) % (Math.PI * 2);
+
+  const eyeOffset = isCrouching ? SLOPE_WATCH_CROUCH_EYE_HEIGHT : SLOPE_WATCH_EYE_HEIGHT;
+  const targetEyeY = groundY + verticalOffset + eyeOffset;
+  const smoothY =
+    !isGrounded || dt <= 0 ? targetEyeY : lerp(state.y, targetEyeY, 1 - Math.exp(-16 * dt));
 
   return {
     x: nextX,
@@ -640,5 +775,14 @@ export function stepSlopeWatchPlayer(
     nearestHazardEventDistanceMeters: Number.isFinite(postFeedback.nearestEventDist)
       ? Math.round(postFeedback.nearestEventDist * 10) / 10
       : 999,
+    groundY,
+    verticalOffset,
+    verticalVelocity,
+    isGrounded,
+    isJumping: !isGrounded,
+    isCrouching,
+    isClimbing,
+    slopeAngleDeg,
+    stridePhase,
   };
 }

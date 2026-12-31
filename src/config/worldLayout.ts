@@ -146,6 +146,26 @@ export const ROAD_CORRIDOR = {
   ] as readonly RoadWaypoint[],
 } as const;
 
+export const ROAD_EXTENSION_CORRIDOR = {
+  carriagewayHalfWidth: 3.5,
+  shoulderHalfWidth: 5.0,
+  startWaypointId: 'W10',
+  endReason:
+    'Terminates at SW foothill turnaround (-235, 126) where grades toward W0 steepen to 37-51% across 26-31 deg cross-slopes and W0 road-cut walls.',
+  waypoints: [
+    { id: 'W10', x: -40, y: 8, z: 230 },
+    { id: 'E1', x: -56, y: 7.5, z: 233 },
+    { id: 'E2', x: -82, y: 10.1, z: 233 },
+    { id: 'E3', x: -114, y: 13.9, z: 232 },
+    { id: 'E4', x: -148, y: 17.5, z: 230 },
+    { id: 'E5', x: -182, y: 19.3, z: 227 },
+    { id: 'E6', x: -210, y: 20.5, z: 215 },
+    { id: 'E7', x: -226, y: 23.4, z: 192 },
+    { id: 'E8', x: -233, y: 26.8, z: 162 },
+    { id: 'E9', x: -235, y: 31.8, z: 128 },
+  ] as readonly RoadWaypoint[],
+} as const;
+
 export const CULVERTS: readonly CulvertLocation[] = [
   {
     id: 'main-culvert',
@@ -252,6 +272,7 @@ export type WorldLayoutConfig = {
   readonly regions: typeof REGION_BOUNDS;
   readonly landmarks: typeof LANDMARKS;
   readonly road: typeof ROAD_CORRIDOR;
+  readonly roadExtension?: typeof ROAD_EXTENSION_CORRIDOR;
   readonly culverts: readonly CulvertLocation[];
   readonly bridges: readonly BridgeLocation[];
   readonly streams: typeof STREAM_PATHS;
@@ -264,6 +285,7 @@ export const DEFAULT_WORLD_LAYOUT: WorldLayoutConfig = {
   regions: REGION_BOUNDS,
   landmarks: LANDMARKS,
   road: ROAD_CORRIDOR,
+  roadExtension: ROAD_EXTENSION_CORRIDOR,
   culverts: CULVERTS,
   bridges: BRIDGES,
   streams: STREAM_PATHS,

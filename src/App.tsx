@@ -82,6 +82,9 @@ export function App() {
   const [assistedSpeedKmh, setAssistedSpeedKmh] = useState<number>(20);
   const [resetToken, setResetToken] = useState(0);
   const [roadCameraResetToken, setRoadCameraResetToken] = useState(0);
+  const [roadKachhaEscapeToken, setRoadKachhaEscapeToken] = useState(0);
+  const [slopeViewToggleToken, setSlopeViewToggleToken] = useState(0);
+  const [winBannerDismissed, setWinBannerDismissed] = useState(false);
 
   const [simulation, setSimulation] = useState<SimulationState>(() =>
     createSimulationState(DEFAULT_SIMULATION_SEED, heightfield, 1),
@@ -123,6 +126,11 @@ export function App() {
     assistedHaltedForHazard: false,
     distanceToRoadHazardMeters: 230,
     tractionFactor: 1,
+    roadFailed: false,
+    roadFailureReason: null,
+    altRouteSucceeded: false,
+    succeededRouteName: null,
+    escapeTimeRemainingSec: null,
   });
 
   const shellRef = useRef<HTMLElement>(null);
@@ -223,6 +231,7 @@ export function App() {
       setMode(nextMode);
       setPaused(false);
       setPointerLocked(false);
+      setWinBannerDismissed(false);
       setResetToken((n) => n + 1);
       observationLogger.setActiveMode(nextMode);
       if (document.pointerLockElement) {
@@ -243,6 +252,7 @@ export function App() {
 
   const handleResetPlayer = useCallback(() => {
     observationLogger.notifyPlayerPositionReset();
+    setWinBannerDismissed(false);
     setResetToken((n) => n + 1);
     setPaused(false);
   }, [observationLogger]);
@@ -256,6 +266,7 @@ export function App() {
       prevLandslidePhaseRef.current = 'monitoring';
       observationLogger.resetForNewRun(nextSeed, mode, 0);
       setSimulation((prev) => createSimulationState(nextSeed, heightfield, prev.timeScale));
+      setWinBannerDismissed(false);
       setResetToken((n) => n + 1);
       setPaused(false);
     },
@@ -273,9 +284,9 @@ export function App() {
   let modeTitle = 'Overview — Kallubetta Valley';
   let modeControls = 'Drag to orbit · Scroll to zoom · Right-drag to pan';
   if (mode === 'slope-watch') {
-    modeTitle = 'Slope Watch — On-Foot Exploration';
+    modeTitle = 'Slope Watch — Climber Exploration';
     modeControls =
-      'Click view to lock mouse · WASD move · Shift brisk walk · Enter House #2 doorway · Esc pause';
+      'Click view to look · WASD move · Shift brisk climb · Space jump · C/Ctrl squat · V 1st/3rd view · Esc pause';
   } else if (mode === 'road-watch') {
     modeTitle =
       roadDriveMode === 'assisted'
@@ -283,8 +294,8 @@ export function App() {
         : 'Road Watch — Manual Driving';
     modeControls =
       roadDriveMode === 'assisted'
-        ? 'Auto-following W0–W10 · M switch to Manual · C reset camera · Space/P pause'
-        : 'W accelerate · S brake/reverse · A/D steer · Space handbrake · M Assisted · C reset cam';
+        ? 'Auto-following highway · E take Kachha escape · M switch to Manual · C reset cam · Esc pause'
+        : 'W accelerate · S reverse · A/D steer onto Kachha roads · E auto Kachha escape · M Assisted · C cam';
   }
 
   return (
@@ -315,11 +326,17 @@ export function App() {
                     ? `Unstable Tremor (${Math.round(slopeTelemetry.speedMultiplier * 100)}% pace)`
                     : 'Moving Debris!'}{' '}
               ·{' '}
-              {slopeTelemetry.insideHouse
-                ? 'Inside House #2'
-                : pointerLocked
-                  ? 'Mouse locked'
-                  : 'Click viewport to lock mouse'}
+              {slopeTelemetry.isJumping
+                ? 'Jumping'
+                : slopeTelemetry.isCrouching
+                  ? 'Squatting'
+                  : slopeTelemetry.isClimbing
+                    ? 'Climbing Slope'
+                    : slopeTelemetry.insideHouse
+                      ? 'Inside House #2'
+                      : pointerLocked
+                        ? 'Mouse locked'
+                        : 'Click viewport to lock mouse'}
             </p>
             {slopeTelemetry.spatialDangerWarning?.active && !slopeTelemetry.caughtByHazard && (
               <div
@@ -363,20 +380,39 @@ export function App() {
             )}
           </>
         )}
+        {mode === 'slope-watch' && (
+          <>
+            <span className="mode-divider" />
+            <button
+              type="button"
+              className={`mode-btn ${slopeTelemetry.thirdPersonView !== false ? 'active' : ''}`}
+              onClick={() => setSlopeViewToggleToken((n) => n + 1)}
+              title="Switch between 3rd-Person Climber Avatar and 1st-Person View (V)"
+            >
+              {slopeTelemetry.thirdPersonView !== false ? '3rd-Person (V)' : '1st-Person (V)'}
+            </button>
+          </>
+        )}
+
         {mode === 'road-watch' && (
           <>
             <p className="telemetry-line">
-              Mode: {roadDriveMode === 'assisted' ? 'Assisted' : 'Manual'} · Speed:{' '}
-              {roadTelemetry.speedKmh} km/h · Route W0→W10: {roadTelemetry.routeProgressPercent}% ·
+              Mode: {roadTelemetry.kachhaEscapeActive ? 'Kachha Escape (Auto)' : roadDriveMode === 'assisted' ? 'Assisted' : 'Manual'} · Speed:{' '}
+              {roadTelemetry.speedKmh} km/h ·{' '}
+              {roadTelemetry.onKachhaTrack && roadTelemetry.activeKachhaTrackName
+                ? `On Kachha Road: ${roadTelemetry.activeKachhaTrackName}`
+                : `Route W0→W10 + Ext: ${roadTelemetry.routeProgressPercent}%`} ·{' '}
               Elev: {roadTelemetry.elevationMeters.toFixed(1)} m
-              {roadTelemetry.routeCompleted ? ' · Reached W10!' : ''}
+              {roadTelemetry.routeCompleted ? ' · Reached Road End!' : ''}
             </p>
-            {(roadTelemetry.spatialDangerWarning?.active ||
-              roadTelemetry.roadCondition !== 'clear' ||
-              roadTelemetry.blockedAhead ||
-              roadTelemetry.assistedHaltedForHazard) && (
+            {(roadTelemetry.bridgeAlertState && roadTelemetry.bridgeAlertState !== 'none') ||
+            roadTelemetry.spatialDangerWarning?.active ||
+            roadTelemetry.roadCondition !== 'clear' ||
+            roadTelemetry.blockedAhead ||
+            roadTelemetry.assistedHaltedForHazard ? (
               <p
                 className={`hazard-banner ${
+                  roadTelemetry.bridgeAlertState && roadTelemetry.bridgeAlertState !== 'none' ||
                   roadTelemetry.assistedHaltedForHazard ||
                   roadTelemetry.blockedAhead ||
                   roadTelemetry.spatialDangerWarning?.severity === 'danger'
@@ -384,17 +420,21 @@ export function App() {
                     : 'status-warn'
                 }`}
               >
-                {roadTelemetry.assistedHaltedForHazard
-                  ? 'Assisted Driving halted safely ahead of road debris & fallen trees.'
-                  : roadTelemetry.spatialDangerWarning?.active
-                    ? `${roadTelemetry.spatialDangerWarning.headline} — ${roadTelemetry.spatialDangerWarning.detail}`
-                    : roadTelemetry.blockedAhead
-                      ? `Road blocked ahead (${roadTelemetry.distanceToRoadHazardMeters} m) — stop and avoid crossing debris.`
-                      : roadTelemetry.roadCondition === 'muddy-slick'
-                        ? `Muddy slick carriageway ahead (grip ${Math.round(roadTelemetry.tractionFactor * 100)}%) — drive cautiously.`
-                        : 'Damaged cracked pavement along the roadcut.'}
+                {roadTelemetry.bridgeAlertState === 'cracking-ahead'
+                  ? 'SLOW DOWN — BRIDGE CRACKING IN SLUDGE SURGE AHEAD! Take Kachha Road (Press E or steer M).'
+                  : roadTelemetry.bridgeAlertState === 'collapsed-ahead'
+                    ? 'BRIDGE COLLAPSED AHEAD — Slow down & divert onto W9 Village Kachha Road (Press E or M)!'
+                    : roadTelemetry.assistedHaltedForHazard
+                      ? 'Vehicle halted before obstruction — Press E or steer Manual (M) onto Kachha Escape Road.'
+                      : roadTelemetry.spatialDangerWarning?.active
+                        ? `${roadTelemetry.spatialDangerWarning.headline} — Slow down or take Kachha Road (E / M).`
+                        : roadTelemetry.blockedAhead
+                          ? `SLOW DOWN: Road blocked ahead (${roadTelemetry.distanceToRoadHazardMeters} m) — Take Kachha Escape Road (E / M).`
+                          : roadTelemetry.roadCondition === 'muddy-slick'
+                            ? `Muddy slick carriageway ahead (grip ${Math.round(roadTelemetry.tractionFactor * 100)}%) — slow down.`
+                            : 'Damaged cracked pavement along roadcut — watch for Kachha Escape turnoff.'}
               </p>
-            )}
+            ) : null}
           </>
         )}
       </header>
@@ -423,6 +463,20 @@ export function App() {
           Road Watch
         </button>
 
+        {mode === 'slope-watch' && (
+          <>
+            <span className="mode-divider" />
+            <button
+              type="button"
+              className={`mode-btn ${slopeTelemetry.thirdPersonView !== false ? 'active' : ''}`}
+              onClick={() => setSlopeViewToggleToken((n) => n + 1)}
+              title="Switch between 3rd-Person Climber Avatar and 1st-Person View (V)"
+            >
+              {slopeTelemetry.thirdPersonView !== false ? '3rd-Person (V)' : '1st-Person (V)'}
+            </button>
+          </>
+        )}
+
         {mode === 'road-watch' && (
           <>
             <span className="mode-divider" />
@@ -446,6 +500,14 @@ export function App() {
                   {spd} km/h
                 </button>
               ))}
+            <button
+              type="button"
+              className={`mode-btn ${roadTelemetry.kachhaEscapeActive || roadTelemetry.onKachhaTrack ? 'active' : ''}`}
+              onClick={() => setRoadKachhaEscapeToken((n) => n + 1)}
+              title="Divert vehicle smoothly onto the nearest Kachha escape road (E)"
+            >
+              Take Kachha (E)
+            </button>
             <button
               type="button"
               className="mode-btn"
@@ -563,12 +625,12 @@ export function App() {
           <div className="evac-text-col">
             <div className="evac-action-title">
               {slopeTelemetry.caughtByHazard
-                ? 'CAUGHT IN DEBRIS — Press Reset Pos to relocate safely'
+                ? "COULDN'T REACH SAFETY — Caught in active debris"
                 : slopeTelemetry.shelterReached
                   ? `SAFE GROUND REACHED (${slopeTelemetry.recommendedShelterId.toUpperCase()})`
                   : slopeTelemetry.evacuationGuidance?.recommendedTarget === 'shelter-in-place'
                     ? 'STAY INSIDE HOUSE #2 — Move away from hillside wall'
-                    : `${(slopeTelemetry.evacuationTurnLabel ?? 'HEAD TO SAFETY').toUpperCase()} → ${
+                    : `${slopeTelemetry.evacuationTimeRemainingSec !== null && slopeTelemetry.evacuationTimeRemainingSec !== undefined ? `[${slopeTelemetry.evacuationTimeRemainingSec}s] ` : ''}${(slopeTelemetry.evacuationTurnLabel ?? 'HEAD TO SAFETY').toUpperCase()} → ${
                         slopeTelemetry.evacuationGuidance?.actionInstruction ??
                         `EVACUATE TO ${slopeTelemetry.recommendedShelterId.toUpperCase()} (${slopeTelemetry.distanceToRecommendedShelterMeters} m)`
                       }`}
@@ -588,43 +650,225 @@ export function App() {
 
       {mode === 'road-watch' &&
         !paused &&
-        (roadTelemetry.assistedHaltedForHazard ||
+        !roadTelemetry.onKachhaTrack &&
+        (roadTelemetry.bridgeAlertState !== 'none' ||
+          roadTelemetry.assistedHaltedForHazard ||
           roadTelemetry.blockedAhead ||
           roadTelemetry.roadCondition !== 'clear') && (
           <aside
             className={`evac-guide-pill ${
-              roadTelemetry.assistedHaltedForHazard || roadTelemetry.blockedAhead
+              roadTelemetry.bridgeAlertState === 'cracking-ahead' ||
+              roadTelemetry.bridgeAlertState === 'collapsed-ahead' ||
+              roadTelemetry.assistedHaltedForHazard ||
+              roadTelemetry.blockedAhead
                 ? 'severity-danger'
                 : ''
             }`}
             aria-live="polite"
           >
             <div className="evac-compass" aria-hidden="true">
-              {roadTelemetry.assistedHaltedForHazard || roadTelemetry.blockedAhead ? '!' : '⚠'}
+              {roadTelemetry.bridgeAlertState === 'collapsed-ahead' ||
+              roadTelemetry.bridgeAlertState === 'cracking-ahead' ||
+              roadTelemetry.assistedHaltedForHazard ||
+              roadTelemetry.blockedAhead
+                ? '!'
+                : '⚠'}
             </div>
             <div className="evac-text-col">
               <div className="evac-action-title">
-                {roadTelemetry.assistedHaltedForHazard
-                  ? 'VEHICLE HALTED — Road blocked by landslide debris ahead'
-                  : roadTelemetry.blockedAhead
-                    ? `STOP NOW — Road blocked ${roadTelemetry.distanceToRoadHazardMeters} m ahead`
-                    : roadTelemetry.roadCondition === 'muddy-slick'
-                      ? 'SLOW DOWN — Mud & water crossing road ahead'
-                      : 'CAUTION — Cracked & unstable pavement ahead'}
+                {roadTelemetry.escapeTimeRemainingSec !== null &&
+                roadTelemetry.escapeTimeRemainingSec !== undefined
+                  ? `[${roadTelemetry.escapeTimeRemainingSec}s] `
+                  : ''}
+                {roadTelemetry.bridgeAlertState === 'cracking-ahead'
+                  ? 'SLOW DOWN — BRIDGE CRACKING IN SLUDGE AHEAD! Take Kachha Road (E)'
+                  : roadTelemetry.bridgeAlertState === 'collapsed-ahead'
+                    ? 'BRIDGE COLLAPSED AHEAD — Slow down & take W9 Kachha Escape (E / M)'
+                    : roadTelemetry.assistedHaltedForHazard
+                      ? 'ROAD BLOCKED — Press E for Kachha Escape or steer Manual (M)'
+                      : roadTelemetry.blockedAhead
+                        ? `SLOW DOWN (${roadTelemetry.distanceToRoadHazardMeters} m) — Take Kachha Road (E / M)`
+                        : roadTelemetry.roadCondition === 'muddy-slick'
+                          ? 'SLOW DOWN — Mud & water crossing road ahead'
+                          : 'CAUTION — Slow down or take nearby Kachha Escape Road (E / M)'}
               </div>
               <div className="evac-action-sub">
-                {roadTelemetry.assistedHaltedForHazard
-                  ? 'Do not force passage through debris. Switch to Manual (M) and reverse (S) if needed.'
-                  : roadTelemetry.blockedAhead
-                    ? 'Hold position or reverse (S) away from the roadcut bank — never drive into moving debris.'
-                    : 'Reduce speed and watch the upslope cut face for falling boulders or trees.'}
+                {roadTelemetry.bridgeAlertState && roadTelemetry.bridgeAlertState !== 'none'
+                  ? 'Sludge wave undermining Lower-Valley Bridge near settlement. Press E to divert onto Village Kachha Road toward Area B, or switch to Manual (M).'
+                  : roadTelemetry.assistedHaltedForHazard
+                    ? 'Press E to follow the Kachha escape road or switch to Manual (M) and drive off-road onto the earth track.'
+                    : roadTelemetry.blockedAhead
+                      ? 'Hold position or press E / steer Manual (M) onto the Pre-Landslide Kachha Escape road.'
+                      : 'Reduce speed and watch for the amber Kachha Escape turnoff signs.'}
               </div>
             </div>
           </aside>
         )}
 
+      {/* Congratulations banner once user reaches validated safe ground */}
+      {mode === 'slope-watch' &&
+        slopeTelemetry.shelterReached &&
+        !winBannerDismissed &&
+        !slopeTelemetry.evacuationFailed && (
+          <section className="victory-overlay" role="dialog" aria-label="Evacuation Succeeded">
+            <div className="victory-banner">
+              <span className="victory-tag">Congratulations</span>
+              <h2>YOU MADE IT!</h2>
+              <p>
+                You safely reached validated higher ground (
+                {slopeTelemetry.recommendedShelterId.toUpperCase()}) away from active debris flows
+                and swollen drainage channels. Stay clear of the slide area until cleared by local
+                authorities.
+              </p>
+              <div className="game-over-actions">
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => setWinBannerDismissed(true)}
+                >
+                  Continue Exploring
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => handleNewSimulationRun()}
+                >
+                  Retry Run (Seed #{simulation.seed})
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => selectMode('overview')}
+                >
+                  Return to Overview
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+      {/* Game-over failure banner when trapped in landslide or timed out reaching safety */}
+      {mode === 'slope-watch' && slopeTelemetry.evacuationFailed && (
+        <section className="game-over-overlay" role="alertdialog" aria-label="Evacuation Failed">
+          <div className="game-over-banner">
+            <span className="game-over-tag">Evacuation Failed</span>
+            <h2>COULDN&apos;T REACH SAFETY</h2>
+            <p>
+              {slopeTelemetry.evacuationFailureReason === 'caught'
+                ? 'You were caught inside active landslide debris flow. Always evacuate laterally out of unstable slopes and drainage gullies as soon as cracks and tree tilting begin.'
+                : 'The designated 45-second evacuation window expired before you reached a validated safe zone (Area A / Area B) or indoor shelter. Follow the green escape arrows and kachha tracks early.'}
+            </p>
+            <div className="game-over-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => handleNewSimulationRun()}
+              >
+                Retry Run (Seed #{simulation.seed})
+              </button>
+              <button type="button" className="secondary-btn" onClick={handleResetPlayer}>
+                Reset Position
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => selectMode('overview')}
+              >
+                Return to Overview
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Road Watch victory banner when alternate Kachha/extended route safely reaches destination */}
+      {mode === 'road-watch' &&
+        roadTelemetry.altRouteSucceeded &&
+        !winBannerDismissed &&
+        !roadTelemetry.roadFailed && (
+          <section className="victory-overlay" role="dialog" aria-label="Safe Route Reached">
+            <div className="victory-banner">
+              <span className="victory-tag">Congratulations</span>
+              <h2>MADE IT — CONGRATULATIONS!</h2>
+              <p>
+                {roadTelemetry.succeededRouteName
+                  ? `You diverted onto ${roadTelemetry.succeededRouteName} and safely reached clear ground away from active landslide hazards and collapsed road sections.`
+                  : 'You safely navigated the alternate escape route and reached clear ground away from active landslide hazards.'}
+              </p>
+              <div className="game-over-actions">
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => setWinBannerDismissed(true)}
+                >
+                  Continue Driving
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => handleNewSimulationRun()}
+                >
+                  Retry Run (Seed #{simulation.seed})
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => selectMode('overview')}
+                >
+                  Return to Overview
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+      {/* Road Watch failure banner when jeep is struck/trapped or stalled at blocked highway */}
+      {mode === 'road-watch' && roadTelemetry.roadFailed && (
+        <section className="game-over-overlay" role="alertdialog" aria-label="Vehicle Stranded">
+          <div className="game-over-banner">
+            <span className="game-over-tag">Vehicle Stranded</span>
+            <h2>YOU DIDN&apos;T MAKE IT</h2>
+            <p>
+              {roadTelemetry.roadFailureReason === 'struck'
+                ? 'Your vehicle was struck or trapped inside active landslide debris / collapsed bridge wreckage. Divert early onto a Kachha Escape track before entering unstable roadcut corridors.'
+                : 'The 40-second escape window expired while stalled at the blocked highway without diverting onto an alternate route. Press E for Kachha Escape or switch to Manual (M) to detour early.'}
+            </p>
+            <div className="game-over-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => handleNewSimulationRun()}
+              >
+                Retry Run (Seed #{simulation.seed})
+              </button>
+              <button type="button" className="secondary-btn" onClick={handleResetPlayer}>
+                Reset Position
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => selectMode('overview')}
+              >
+                Return to Overview
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Pause modal overlay */}
-      {mode !== 'overview' && paused && (
+      {mode !== 'overview' &&
+        paused &&
+        !(
+          mode === 'slope-watch' &&
+          (slopeTelemetry.evacuationFailed ||
+            (slopeTelemetry.shelterReached && !winBannerDismissed))
+        ) &&
+        !(
+          mode === 'road-watch' &&
+          (roadTelemetry.roadFailed ||
+            (roadTelemetry.altRouteSucceeded && !winBannerDismissed))
+        ) && (
         <section className="pause-overlay" role="dialog" aria-label="Experience paused">
           <div className="pause-card">
             <h2>{mode === 'slope-watch' ? 'Slope Watch Paused' : 'Road Watch Paused'}</h2>
@@ -636,7 +880,21 @@ export function App() {
               <button type="button" className="secondary-btn" onClick={handleResetPlayer}>
                 Reset Position
               </button>
-              {mode === 'road-watch' && (
+              {mode === 'slope-watch' && (
+          <>
+            <span className="mode-divider" />
+            <button
+              type="button"
+              className={`mode-btn ${slopeTelemetry.thirdPersonView !== false ? 'active' : ''}`}
+              onClick={() => setSlopeViewToggleToken((n) => n + 1)}
+              title="Switch between 3rd-Person Climber Avatar and 1st-Person View (V)"
+            >
+              {slopeTelemetry.thirdPersonView !== false ? '3rd-Person (V)' : '1st-Person (V)'}
+            </button>
+          </>
+        )}
+
+        {mode === 'road-watch' && (
                 <button
                   type="button"
                   className="secondary-btn"
@@ -684,6 +942,8 @@ export function App() {
           assistedSpeedKmh={assistedSpeedKmh}
           resetToken={resetToken}
           roadCameraResetToken={roadCameraResetToken}
+          roadKachhaEscapeToken={roadKachhaEscapeToken}
+          slopeViewToggleToken={slopeViewToggleToken}
           onPauseChange={setPaused}
           onPointerLockChange={setPointerLocked}
           onRoadDriveModeChange={setRoadDriveMode}

@@ -5,22 +5,17 @@ import { clamp, lerp, smoothstep } from '../terrain/mathHelpers';
 import { sampleTerrainHeight } from '../terrain/terrainGrid';
 import type { TerrainHeightfield } from '../terrain/terrainTypes';
 import { sampleFailureSpine } from './failureZoneUtils';
+import {
+  buildFallenRoadBranchesData,
+  buildFallenRoadTreesData,
+  type FallenRoadBranchSpec,
+  type FallenRoadTreeSpec,
+} from './roadObstacles';
 
 export interface VegetationFailureModuleProps {
   readonly landslide: LandslideState;
   readonly heightfield: TerrainHeightfield;
   readonly seed: number;
-}
-
-interface FallenTreeObstacle {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  readonly yaw: number;
-  readonly length: number;
-  readonly radius: number;
-  readonly rootOffset: number;
 }
 
 /**
@@ -49,33 +44,14 @@ export function VegetationFailureModule({
     return items;
   }, [seed]);
 
-  const roadFallenTrees = useMemo<readonly FallenTreeObstacle[]>(() => {
-    const rng = createSeededRng(seed ^ 0x892b4011);
-    const cx = roadDamage.affectedCenterX;
-    const cz = roadDamage.affectedCenterZ;
-
-    const specs = [
-      { dx: -4.2, dz: -1.2, yaw: 0.42, len: 8.8, rad: 0.34 },
-      { dx: 2.8, dz: 0.6, yaw: -0.68, len: 7.9, rad: 0.3 },
-      { dx: 9.2, dz: -0.9, yaw: 0.95, len: 7.2, rad: 0.28 },
-    ];
-
-    return specs.map((sp, i) => {
-      const x = cx + sp.dx + (rng() - 0.5) * 1.4;
-      const z = cz + sp.dz + (rng() - 0.5) * 1.0;
-      const y = sampleTerrainHeight(heightfield, x, z);
-      return {
-        id: `fallen-road-tree-${i}`,
-        x,
-        y,
-        z,
-        yaw: sp.yaw,
-        length: sp.len,
-        radius: sp.rad,
-        rootOffset: -sp.len * 0.46,
-      };
-    });
-  }, [heightfield, roadDamage.affectedCenterX, roadDamage.affectedCenterZ, seed]);
+  const roadFallenTrees = useMemo<readonly FallenRoadTreeSpec[]>(
+    () => buildFallenRoadTreesData(roadDamage, heightfield, seed),
+    [heightfield, roadDamage, seed],
+  );
+  const roadFallenBranches = useMemo<readonly FallenRoadBranchSpec[]>(
+    () => buildFallenRoadBranchesData(roadDamage, heightfield, seed),
+    [heightfield, roadDamage, seed],
+  );
 
   const showUprootedWads = landslide.massDisplacement > 0.12;
   const roadTreeFall = clamp(roadDamage.fallenTreeObstruction, 0, 1);
@@ -105,8 +81,8 @@ export function VegetationFailureModule({
           );
         })}
 
-      {/* Fallen broken trees across the W3–W5 damaged carriageway */}
-      {roadTreeFall > 0.05 &&
+      {/* Fallen broken trees and snapped branches slowly settling across carriageway */}
+      {roadTreeFall > 0.04 &&
         roadFallenTrees.map((tree, idx) => {
           // Topple from upslope cut down onto the carriageway
           const fallAngle = lerp(0.15, Math.PI * 0.49, roadTreeFall);
@@ -132,6 +108,42 @@ export function VegetationFailureModule({
                 <mesh position={[0, tree.rootOffset, 0]} castShadow>
                   <dodecahedronGeometry args={[0.95, 0]} />
                   <meshStandardMaterial color="#493320" roughness={0.96} />
+                </mesh>
+              </group>
+            </group>
+          );
+        })}
+
+      {roadTreeFall > 0.04 &&
+        roadFallenBranches.map((br) => {
+          const dropY = lerp(3.4, 0.28, roadTreeFall);
+          const tilt = lerp(0.25, Math.PI * 0.48, roadTreeFall);
+          const grow = lerp(0.45, 1.0, roadTreeFall);
+          return (
+            <group
+              key={br.id}
+              position={[br.x, br.y + dropY, br.z]}
+              rotation={[0, br.yaw, 0]}
+              scale={[grow, grow, grow]}
+            >
+              <group rotation={[tilt, 0, 0.05]}>
+                {/* Main broken limb */}
+                <mesh castShadow receiveShadow>
+                  <cylinderGeometry args={[br.radius * 0.55, br.radius, br.length, 6]} />
+                  <meshStandardMaterial color="#543f2c" roughness={0.95} />
+                </mesh>
+                {/* Forked offshoot branch & leaves */}
+                <mesh
+                  position={[br.forkAngle * 0.4, br.length * 0.18, 0]}
+                  rotation={[0, 0, br.forkAngle]}
+                  castShadow
+                >
+                  <cylinderGeometry args={[br.radius * 0.35, br.radius * 0.7, br.length * 0.55, 5]} />
+                  <meshStandardMaterial color="#4e3a28" roughness={0.95} />
+                </mesh>
+                <mesh position={[0, br.length * 0.38, 0]} castShadow>
+                  <dodecahedronGeometry args={[0.72, 0]} />
+                  <meshStandardMaterial color="#37572e" roughness={0.9} />
                 </mesh>
               </group>
             </group>

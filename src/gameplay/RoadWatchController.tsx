@@ -13,11 +13,15 @@ import {
 import { sampleTerrainHeight } from '../terrain/terrainGrid';
 import type { TerrainHeightfield } from '../terrain/terrainTypes';
 import {
+  createInitialRoadWatchOutcome,
   createInitialRoadWatchState,
   createRoadWatchContext,
+  evaluateRoadWatchOutcome,
   findClosestRouteDistance,
   stepRoadWatchAssisted,
+  stepRoadWatchKachhaEscape,
   stepRoadWatchVehicle,
+  type RoadWatchOutcomeState,
 } from './roadWatchPhysics';
 import type {
   RoadDriveMode,
@@ -36,7 +40,16 @@ export interface RoadWatchTelemetry {
   readonly assistedHaltedForHazard: boolean;
   readonly distanceToRoadHazardMeters: number;
   readonly tractionFactor: number;
+  readonly onKachhaTrack?: boolean;
+  readonly activeKachhaTrackName?: string | null;
+  readonly kachhaEscapeActive?: boolean;
+  readonly bridgeAlertState?: 'none' | 'cracking-ahead' | 'collapsed-ahead';
   readonly spatialDangerWarning?: SpatialDangerWarning | null;
+  readonly roadFailed?: boolean;
+  readonly roadFailureReason?: 'struck' | 'timeout' | null;
+  readonly altRouteSucceeded?: boolean;
+  readonly succeededRouteName?: string | null;
+  readonly escapeTimeRemainingSec?: number | null;
 }
 
 export interface RoadWatchControllerProps {
@@ -44,6 +57,7 @@ export interface RoadWatchControllerProps {
   readonly layout?: WorldLayoutConfig;
   readonly landslide?: LandslideState;
   readonly events?: readonly SimulationEvent[];
+  readonly seed?: number;
   readonly getLiveLandslide?: () => LandslideState;
   readonly getLiveEvents?: () => readonly SimulationEvent[];
   readonly observationLogger?: ObservationLogger;
@@ -52,6 +66,7 @@ export interface RoadWatchControllerProps {
   readonly assistedSpeedKmh: number;
   readonly resetToken: number;
   readonly cameraResetToken: number;
+  readonly kachhaEscapeToken?: number;
   readonly onVehicleRouteUpdate?: (routeDistanceMeters: number) => void;
   readonly onVehiclePoseUpdate?: (x: number, z: number, yaw: number) => void;
   readonly onPauseChange: (paused: boolean) => void;
@@ -68,6 +83,7 @@ export function RoadWatchController({
   layout = DEFAULT_WORLD_LAYOUT,
   landslide,
   events,
+  seed = 1042,
   getLiveLandslide,
   getLiveEvents,
   observationLogger,
@@ -76,6 +92,7 @@ export function RoadWatchController({
   assistedSpeedKmh,
   resetToken,
   cameraResetToken,
+  kachhaEscapeToken = 0,
   onVehicleRouteUpdate,
   onVehiclePoseUpdate,
   onPauseChange,
@@ -83,7 +100,10 @@ export function RoadWatchController({
   onTelemetry,
 }: RoadWatchControllerProps) {
   const { camera } = useThree();
-  const context = useMemo(() => createRoadWatchContext(layout), [layout]);
+  const context = useMemo(
+    () => createRoadWatchContext(layout, true, heightfield),
+    [heightfield, layout],
+  );
   const stateRef = useRef<RoadWatchState>(
     createInitialRoadWatchState(heightfield, layout, context),
   );
@@ -94,10 +114,14 @@ export function RoadWatchController({
   driveModeRef.current = driveMode;
   const assistedSpeedRef = useRef(assistedSpeedKmh);
   assistedSpeedRef.current = assistedSpeedKmh;
+  const kachhaEscapeRef = useRef(false);
+  const outcomeRef = useRef<RoadWatchOutcomeState>(createInitialRoadWatchOutcome());
   const landslideRef = useRef(landslide);
   landslideRef.current = landslide;
   const eventsRef = useRef(events);
   eventsRef.current = events;
+  const seedRef = useRef(seed);
+  seedRef.current = seed;
   const vibClockRef = useRef(0);
 
   const [brakingLights, setBrakingLights] = useState(false);
@@ -133,6 +157,8 @@ export function RoadWatchController({
 
   // Snap vehicle to W0 spawn on mount or full reset
   useEffect(() => {
+    kachhaEscapeRef.current = false;
+    outcomeRef.current = createInitialRoadWatchOutcome();
     const initial = createInitialRoadWatchState(heightfield, layout, context);
     stateRef.current = initial;
     onVehicleRouteUpdate?.(initial.routeDistance);
@@ -148,6 +174,11 @@ export function RoadWatchController({
       assistedHaltedForHazard: false,
       distanceToRoadHazardMeters: 230,
       tractionFactor: 1,
+      roadFailed: false,
+      roadFailureReason: null,
+      altRouteSucceeded: false,
+      succeededRouteName: null,
+      escapeTimeRemainingSec: null,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera, context, heightfield, layout, resetToken]);
@@ -159,6 +190,12 @@ export function RoadWatchController({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraResetToken]);
+
+  useEffect(() => {
+    if (kachhaEscapeToken > 0) {
+      kachhaEscapeRef.current = true;
+    }
+  }, [kachhaEscapeToken]);
 
   // Keep routeDistance synced when switching Manual -> Assisted
   useEffect(() => {
@@ -188,12 +225,31 @@ export function RoadWatchController({
         return;
       }
       if (e.code === 'KeyM') {
+        kachhaEscapeRef.current = false;
         onDriveModeChange(driveModeRef.current === 'assisted' ? 'manual' : 'assisted');
+        return;
+      }
+      if (e.code === 'KeyE') {
+        kachhaEscapeRef.current = !kachhaEscapeRef.current;
         return;
       }
       if (e.code === 'KeyC') {
         snapCameraBehindVehicle(stateRef.current);
         return;
+      }
+      if (
+        e.code === 'KeyW' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyS' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
+        if (driveModeRef.current === 'manual') {
+          kachhaEscapeRef.current = false;
+        }
       }
       keysRef.current.add(e.code);
     };
@@ -223,36 +279,69 @@ export function RoadWatchController({
 
     if (!pausedRef.current) {
       const currentLandslide = getLiveLandslide ? getLiveLandslide() : landslideRef.current;
+      const currentEvents = getLiveEvents ? getLiveEvents() : eventsRef.current;
       vibClockRef.current += delta;
-      if (driveModeRef.current === 'assisted') {
-        stateRef.current = stepRoadWatchAssisted(
-          stateRef.current,
-          assistedSpeedRef.current,
-          delta,
-          heightfield,
-          context,
-          currentLandslide,
-        );
-        brakeActive =
-          stateRef.current.routeCompleted ||
-          Boolean(stateRef.current.assistedHaltedForHazard);
+      if (outcomeRef.current.failed) {
+        stateRef.current = { ...stateRef.current, speed: 0 };
+        brakeActive = true;
       } else {
-        const input: RoadWatchInput = {
-          throttle: keys.has('KeyW') || keys.has('ArrowUp'),
-          brakeReverse: keys.has('KeyS') || keys.has('ArrowDown'),
-          steerLeft: keys.has('KeyA') || keys.has('ArrowLeft'),
-          steerRight: keys.has('KeyD') || keys.has('ArrowRight'),
-          handbrake: keys.has('Space'),
-        };
-        stateRef.current = stepRoadWatchVehicle(
+        if (kachhaEscapeRef.current) {
+          stateRef.current = stepRoadWatchKachhaEscape(
+            stateRef.current,
+            delta,
+            heightfield,
+            context,
+          );
+          if (!stateRef.current.kachhaEscapeActive) {
+            kachhaEscapeRef.current = false;
+          }
+          brakeActive = stateRef.current.speed < 0.2;
+        } else if (driveModeRef.current === 'assisted') {
+          stateRef.current = stepRoadWatchAssisted(
+            stateRef.current,
+            assistedSpeedRef.current,
+            delta,
+            heightfield,
+            context,
+            currentLandslide,
+            currentEvents,
+            seedRef.current,
+          );
+          brakeActive =
+            stateRef.current.routeCompleted ||
+            Boolean(stateRef.current.assistedHaltedForHazard);
+        } else {
+          const input: RoadWatchInput = {
+            throttle: keys.has('KeyW') || keys.has('ArrowUp'),
+            brakeReverse: keys.has('KeyS') || keys.has('ArrowDown'),
+            steerLeft: keys.has('KeyA') || keys.has('ArrowLeft'),
+            steerRight: keys.has('KeyD') || keys.has('ArrowRight'),
+            handbrake: keys.has('Space'),
+          };
+          stateRef.current = stepRoadWatchVehicle(
+            stateRef.current,
+            input,
+            delta,
+            heightfield,
+            context,
+            currentLandslide,
+            currentEvents,
+            seedRef.current,
+          );
+          brakeActive = input.brakeReverse || input.handbrake;
+        }
+
+        outcomeRef.current = evaluateRoadWatchOutcome(
+          outcomeRef.current,
           stateRef.current,
-          input,
-          delta,
-          heightfield,
-          context,
           currentLandslide,
+          delta,
+          layout,
         );
-        brakeActive = input.brakeReverse || input.handbrake;
+        if (outcomeRef.current.failed) {
+          stateRef.current = { ...stateRef.current, speed: 0 };
+          brakeActive = true;
+        }
       }
 
       const latest = stateRef.current;
@@ -328,6 +417,18 @@ export function RoadWatchController({
             events: curEvents,
           } as SimulationState)
         : null;
+      const bridgeAlertState: 'none' | 'cracking-ahead' | 'collapsed-ahead' =
+        curLs?.bridgeFailure &&
+        curLs.bridgeFailure.status !== 'intact' &&
+        !s.onKachhaTrack &&
+        s.routeDistance >= 460 &&
+        s.routeDistance <= 652
+          ? curLs.bridgeFailure.status === 'cracking'
+            ? 'cracking-ahead'
+            : 'collapsed-ahead'
+          : 'none';
+
+      const outcome = outcomeRef.current;
       onTelemetry?.({
         speedKmh: Math.round(Math.abs(s.speed) * 3.6),
         elevationMeters: s.y,
@@ -338,7 +439,17 @@ export function RoadWatchController({
         assistedHaltedForHazard: Boolean(s.assistedHaltedForHazard),
         distanceToRoadHazardMeters: Math.round(distRoadHaz),
         tractionFactor: s.tractionFactor ?? 1,
+        onKachhaTrack: Boolean(s.onKachhaTrack),
+        activeKachhaTrackName: s.activeKachhaTrackName ?? null,
+        kachhaEscapeActive: Boolean(s.kachhaEscapeActive),
+        bridgeAlertState,
         spatialDangerWarning,
+        roadFailed: outcome.failed,
+        roadFailureReason: outcome.failureReason,
+        altRouteSucceeded: outcome.succeeded,
+        succeededRouteName: outcome.succeededRouteName,
+        escapeTimeRemainingSec:
+          outcome.timeRemainingSec !== null ? Math.ceil(outcome.timeRemainingSec) : null,
       });
     }
   });

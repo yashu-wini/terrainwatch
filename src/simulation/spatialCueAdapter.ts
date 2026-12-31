@@ -9,6 +9,7 @@ import {
   clamp,
   projectOntoPolyline,
   sampleCentripetalCatmullRom,
+  smoothstep,
 } from '../terrain/mathHelpers';
 import {
   sampleTerrainGradient,
@@ -17,6 +18,10 @@ import {
 } from '../terrain/terrainGrid';
 import type { TerrainHeightfield } from '../terrain/terrainTypes';
 import { evaluateLocalGroundInstability, sampleFailureSpine } from '../hazards/failureZoneUtils';
+import {
+  computeBlockedArcEnvelope,
+  evaluateActiveRoadObstacles,
+} from '../hazards/roadObstacles';
 import type { DisasterBeatKind, SimulationEvent, SimulationState } from './simulationTypes';
 
 export interface AdaptedCueAnchor {
@@ -477,10 +482,28 @@ export function adaptSimulationEventsForObserver(
   };
 }
 
+export const ROAD_WATCH_CLEAR_DRIVE_SECONDS = 20;
+
+const ROAD_ARC_CACHE = new WeakMap<
+  readonly WorldCoordinate[],
+  { readonly roadSpline: readonly WorldCoordinate[]; readonly cum: readonly number[]; readonly totalLength: number }
+>();
+
+function getCachedRoadArcData(waypoints: readonly WorldCoordinate[]) {
+  const hit = ROAD_ARC_CACHE.get(waypoints);
+  if (hit) return hit;
+  const roadSpline = sampleCentripetalCatmullRom(waypoints, 60);
+  const cum = buildRoadArcTable(roadSpline);
+  const totalLength = cum[cum.length - 1] ?? 690;
+  const entry = { roadSpline, cum, totalLength };
+  ROAD_ARC_CACHE.set(waypoints, entry);
+  return entry;
+}
+
 /**
  * Places active Road Watch event beats strictly ahead of the vehicle along W0-W10 at
- * seed-dependent route distances (e.g. ~12-34 m ahead when triggered), and aligns the
- * road debris/blockage span so Assisted braking and Manual collision match the active road beat.
+ * seed-dependent route distances after an initial 20 s uninterrupted drive, ramping
+ * mud puddles, big rocks, and tree branches gradually onto the carriageway.
  */
 export function adaptSimulationEventsForRoadWatch(
   simulation: SimulationState,
@@ -489,13 +512,117 @@ export function adaptSimulationEventsForRoadWatch(
   lockedAnchors: Map<string, AdaptedCueAnchor>,
   layout: WorldLayoutConfig = DEFAULT_WORLD_LAYOUT,
 ): SimulationState {
-  const roadSpline = sampleCentripetalCatmullRom(layout.road.waypoints, 60);
-  const cum = buildRoadArcTable(roadSpline);
-  const totalLength = cum[cum.length - 1] ?? 690;
+  const { roadSpline, cum, totalLength } = getCachedRoadArcData(layout.road.waypoints);
+
+  const enteredBridgeZone =
+    vehicleRouteDistance >= 460 || lockedAnchors.has('__entered_bridge_zone__');
+  if (vehicleRouteDistance >= 460 && !lockedAnchors.has('__entered_bridge_zone__')) {
+    lockedAnchors.set('__entered_bridge_zone__', {
+      location: {
+        x: layout.bridges[0]?.x ?? -12.85,
+        y: layout.bridges[0]?.roadDeckY ?? 9.44,
+        z: layout.bridges[0]?.z ?? 178.09,
+      },
+      spatiallyAdapted: true,
+      roadRouteMeters: vehicleRouteDistance,
+    });
+  }
+
+  // Lower-Valley Bridge near settlement (arc ~636.5 m): triggers breaking sound FIRST
+  // (~2.1 s warning window) then collapses before vehicle reaches the span.
+  const bridgeAnchor = lockedAnchors.get('__bridge_crack__');
+  const existingBf = simulation.landslide.bridgeFailure;
+  const shouldTriggerBridge =
+    vehicleRouteDistance >= 505 ||
+    existingBf.status !== 'intact' ||
+    bridgeAnchor !== undefined;
+
+  let resolvedBridgeFailure = existingBf;
+  let resolvedDownstreamHydrology = simulation.landslide.hydrology.downstreamRavineAndValley;
+  if (shouldTriggerBridge) {
+    const startSec =
+      bridgeAnchor?.roadRouteMeters ??
+      existingBf.crackingStartedAtSec ??
+      simulation.elapsedSeconds;
+    if (!bridgeAnchor) {
+      lockedAnchors.set('__bridge_crack__', {
+        location: {
+          x: layout.bridges[0]?.x ?? -12.85,
+          y: layout.bridges[0]?.roadDeckY ?? 9.44,
+          z: layout.bridges[0]?.z ?? 178.09,
+        },
+        spatiallyAdapted: true,
+        roadRouteMeters: startSec,
+      });
+    }
+    const age = Math.max(0, simulation.elapsedSeconds - startSec);
+    const collapsed = age >= 2.1;
+    const sludgeIntensity = collapsed
+      ? clamp(0.78 + (age - 2.1) * 0.16, 0.78, 1)
+      : clamp(0.38 + (age / 2.1) * 0.4, 0.38, 0.78);
+    resolvedBridgeFailure = {
+      bridgeId: existingBf.bridgeId,
+      status: collapsed ? 'collapsed' : 'cracking',
+      breakingAudioActive: true,
+      collapseProgress: collapsed
+        ? clamp(0.16 + (age - 2.1) / 1.4, 0.16, 1)
+        : clamp((age / 2.1) * 0.1, 0.02, 0.1),
+      sludgeSurgeIntensity: sludgeIntensity,
+      crackingStartedAtSec: startSec,
+    };
+    resolvedDownstreamHydrology = {
+      ...resolvedDownstreamHydrology,
+      waterLevelMeters: Math.max(resolvedDownstreamHydrology.waterLevelMeters, 0.32 + sludgeIntensity * 0.28),
+      flowSpeedMultiplier: Math.max(resolvedDownstreamHydrology.flowSpeedMultiplier, 1.45 + sludgeIntensity * 0.75),
+      sedimentLoad: Math.max(resolvedDownstreamHydrology.sedimentLoad, 0.62 + sludgeIntensity * 0.34),
+      overflowFactor: Math.max(resolvedDownstreamHydrology.overflowFactor, sludgeIntensity * 0.42),
+    };
+  }
+
+  // Initial 20 seconds: uninterrupted scenic drive with zero upstream road hazards or blockage
+  if (simulation.elapsedSeconds < ROAD_WATCH_CLEAR_DRIVE_SECONDS) {
+    const cleanEvents = simulation.events.map((evt) =>
+      evt.status === 'scheduled' && evt.progress === 0 && evt.roadRouteMeters === undefined
+        ? evt
+        : {
+            ...evt,
+            status: evt.status === 'cancelled' ? ('cancelled' as const) : ('scheduled' as const),
+            progress: 0,
+            roadRouteMeters: undefined,
+          },
+    );
+    return {
+      ...simulation,
+      events: cleanEvents,
+      landslide: {
+        ...simulation.landslide,
+        hydrology: {
+          ...simulation.landslide.hydrology,
+          downstreamRavineAndValley: resolvedDownstreamHydrology,
+        },
+        bridgeFailure: resolvedBridgeFailure,
+        roadDamage: {
+          ...simulation.landslide.roadDamage,
+          crackIntensity: 0,
+          shoulderErosion: 0,
+          mudCoverage: 0,
+          debrisObstruction: 0,
+          fallenTreeObstruction: 0,
+          culvertOverflowOnRoad: 0,
+          blocked: false,
+        },
+      },
+    };
+  }
+
+  const getRoadActivateTime = (scheduledTimeSec: number): number =>
+    ROAD_WATCH_CLEAR_DRIVE_SECONDS + clamp((scheduledTimeSec - 4.2) / 23.0, 0, 1) * 14.5;
 
   const usedArcs: number[] = [];
   for (const evt of simulation.events) {
-    if (evt.status === 'scheduled' || evt.status === 'cancelled') continue;
+    if (evt.status === 'cancelled') continue;
+    const roadAct = getRoadActivateTime(evt.scheduledTimeSec);
+    if (simulation.elapsedSeconds < roadAct) continue;
     const locked = lockedAnchors.get(evt.id);
     if (locked?.roadRouteMeters !== undefined) {
       usedArcs.push(locked.roadRouteMeters);
@@ -504,21 +631,53 @@ export function adaptSimulationEventsForRoadWatch(
 
   let anyChanged = false;
   const adaptedEvents = simulation.events.map((evt) => {
-    if (evt.status === 'scheduled' || evt.status === 'cancelled') {
+    if (evt.status === 'cancelled') {
       return evt;
     }
 
+    const roadActivateSec = getRoadActivateTime(evt.scheduledTimeSec);
+    if (simulation.elapsedSeconds < roadActivateSec) {
+      if (evt.status === 'scheduled' && evt.progress === 0) return evt;
+      anyChanged = true;
+      return {
+        ...evt,
+        status: 'scheduled' as const,
+        progress: 0,
+        roadRouteMeters: undefined,
+      };
+    }
+
+    const localActiveElapsed = simulation.elapsedSeconds - roadActivateSec;
+    const roadProgress = clamp(0.14 + (localActiveElapsed / 8.5) * 0.86, 0.14, 1);
+    const roadStatus = localActiveElapsed >= evt.durationSec ? ('completed' as const) : ('active' as const);
+
+    // Do not simulate/spawn upstream landslide/tree-fall cues in the settlement/bridge area (>= 460 m)
+    // once the vehicle enters the settlement corridor or bridge failure zone.
+    const inOrPastSettlementBridge = enteredBridgeZone;
+
     let anchor = lockedAnchors.get(evt.id);
     if (!anchor) {
+      if (inOrPastSettlementBridge) {
+        if (evt.status === 'scheduled' && evt.progress === 0) return evt;
+        anyChanged = true;
+        return {
+          ...evt,
+          status: 'scheduled' as const,
+          progress: 0,
+          roadRouteMeters: undefined,
+        };
+      }
+
+      const maxUpstreamBeatArc = Math.min(totalLength - 40, 445);
       const rng = createSeededRng((simulation.seed >>> 0) ^ hashCueString32(`road:${evt.id}:${evt.beatKind ?? evt.type}`));
       const isBlockingBeat = evt.beatKind === 'road-blockage' || evt.beatKind === 'main-landslide';
-      const baseLead = isBlockingBeat ? 18 + rng() * 20 : 12 + rng() * 18;
-      let targetArc = clamp(vehicleRouteDistance + baseLead, 16, totalLength - 40);
+      const baseLead = isBlockingBeat ? 22 + rng() * 20 : 15 + rng() * 18;
+      let targetArc = clamp(vehicleRouteDistance + baseLead, 16, maxUpstreamBeatArc);
 
-      // Keep distinct beats separated along the W0-W10 route
+      // Keep distinct beats separated along the upstream highway (never spilling into settlement/bridge)
       for (let attempt = 0; attempt < 5; attempt++) {
         if (!usedArcs.some((a) => Math.abs(a - targetArc) < 9.5)) break;
-        targetArc = clamp(targetArc + 10.5, 16, totalLength - 40);
+        targetArc = clamp(targetArc + 10.5, 16, maxUpstreamBeatArc);
       }
       usedArcs.push(targetArc);
 
@@ -554,6 +713,8 @@ export function adaptSimulationEventsForRoadWatch(
       anchor.location.x === evt.location.x &&
       anchor.location.z === evt.location.z &&
       anchor.roadRouteMeters === evt.roadRouteMeters &&
+      evt.status === roadStatus &&
+      Math.abs(evt.progress - roadProgress) < 1e-4 &&
       Boolean(anchor.spatiallyAdapted) === Boolean(evt.spatiallyAdapted)
     ) {
       return evt;
@@ -562,6 +723,8 @@ export function adaptSimulationEventsForRoadWatch(
     anyChanged = true;
     return {
       ...evt,
+      status: roadStatus,
+      progress: roadProgress,
       location: anchor.location,
       secondaryLocation: anchor.secondaryLocation,
       spatiallyAdapted: anchor.spatiallyAdapted,
@@ -569,47 +732,116 @@ export function adaptSimulationEventsForRoadWatch(
     };
   });
 
-  // Sync Road Watch roadDamage center & blockage span to the dynamically placed blocking beat ahead
+  // Sync Road Watch roadDamage slowly from mud puddles -> big rocks -> tree branches -> full blockage
   const blockBeat =
     adaptedEvents.find((e) => e.beatKind === 'road-blockage' && e.roadRouteMeters !== undefined) ??
     adaptedEvents.find((e) => e.beatKind === 'main-landslide' && e.roadRouteMeters !== undefined);
 
   let nextLandslide = simulation.landslide;
-  if (blockBeat && blockBeat.roadRouteMeters !== undefined) {
+  const inBridgeApproach = enteredBridgeZone;
+  if (
+    blockBeat &&
+    blockBeat.roadRouteMeters !== undefined &&
+    blockBeat.roadRouteMeters < 460 &&
+    !inBridgeApproach
+  ) {
     const arc = blockBeat.roadRouteMeters;
     const pt = sampleRoadSplinePointAtArc(arc, roadSpline, cum);
-    const startMeters = Math.max(0, arc - 6.5);
-    const endMeters = Math.min(totalLength, arc + 14.0);
+    const blockActivateSec = getRoadActivateTime(blockBeat.scheduledTimeSec);
+    const localBlockT = Math.max(0, simulation.elapsedSeconds - blockActivateSec);
+
+    // Stage 1: Mud puddles & pavement cracks form first (0..9s after beat activation)
+    const mudCoverage = smoothstep(0.0, 9.0, localBlockT) * 0.92;
+    const crackIntensity = smoothstep(0.0, 7.5, localBlockT) * 0.85;
+    // Stage 2: Big rocks & boulder rubble slowly roll/accumulate onto the road (2.5..12.5s)
+    const nextDebrisObstruction = smoothstep(2.5, 12.5, localBlockT);
+    // Stage 3: Tree branches & fallen roadside timber gradually drop onto the road (3.5..14.0s)
+    const nextFallenTreeObstruction = smoothstep(3.5, 14.0, localBlockT);
+    const shoulderErosion = smoothstep(1.5, 11.0, localBlockT) * 0.85;
+    const culvertOverflowOnRoad = smoothstep(4.0, 14.0, localBlockT) * 0.78;
+    const isBlocked = nextDebrisObstruction >= 0.14 || nextFallenTreeObstruction >= 0.16;
+
+    const tentativeRoadDamage = {
+      ...simulation.landslide.roadDamage,
+      affectedCenterX: pt.x,
+      affectedCenterZ: pt.z,
+      crackIntensity,
+      shoulderErosion,
+      mudCoverage,
+      debrisObstruction: nextDebrisObstruction,
+      fallenTreeObstruction: nextFallenTreeObstruction,
+      culvertOverflowOnRoad,
+      blocked: isBlocked,
+    };
+
+    const tentativeLandslide = {
+      ...simulation.landslide,
+      roadDamage: tentativeRoadDamage,
+    };
+
+    const activeObs = evaluateActiveRoadObstacles(
+      tentativeLandslide,
+      adaptedEvents,
+      heightfield,
+      roadSpline,
+      simulation.seed,
+      layout,
+    );
+    const envelope = computeBlockedArcEnvelope(activeObs, roadSpline, cum, totalLength);
+    const startMeters = envelope ? envelope.startMeters : Math.max(0, arc - 12.5);
+    const endMeters = envelope ? envelope.endMeters : Math.min(totalLength, arc + 12.5);
     const safeStopMeters = Math.max(0, startMeters - 6.0);
-    const beatObstruction = clamp((blockBeat.progress - 0.15) / 0.65, 0, 1);
 
     nextLandslide = {
-      ...simulation.landslide,
+      ...tentativeLandslide,
       roadDamage: {
-        ...simulation.landslide.roadDamage,
-        affectedCenterX: pt.x,
-        affectedCenterZ: pt.z,
-        crackIntensity: Math.max(simulation.landslide.roadDamage.crackIntensity, blockBeat.progress * 0.85),
-        mudCoverage: Math.max(simulation.landslide.roadDamage.mudCoverage, beatObstruction * 0.85),
-        debrisObstruction: Math.max(simulation.landslide.roadDamage.debrisObstruction, beatObstruction),
-        fallenTreeObstruction: Math.max(
-          simulation.landslide.roadDamage.fallenTreeObstruction,
-          adaptedEvents.some((e) => e.beatKind === 'tree-fall') ? beatObstruction * 0.9 : 0,
-        ),
-        blocked: simulation.landslide.roadDamage.blocked || beatObstruction >= 0.25,
+        ...tentativeRoadDamage,
         blockedRouteStartMeters: startMeters,
         blockedRouteEndMeters: endMeters,
         safeStopRouteMeters: safeStopMeters,
       },
     };
     anyChanged = true;
+  } else {
+    // Keep road damage clean until blocking beat begins (mud puddles form gently if precursor beats are active)
+    const roadElapsed = Math.max(0, simulation.elapsedSeconds - ROAD_WATCH_CLEAR_DRIVE_SECONDS);
+    const earlyMud = smoothstep(0.5, 10.0, roadElapsed) * 0.28;
+    const earlyCrack = smoothstep(1.0, 9.0, roadElapsed) * 0.2;
+    const firstActiveRoadEvt = adaptedEvents.find((e) => e.roadRouteMeters !== undefined);
+    const targetPt =
+      firstActiveRoadEvt?.roadRouteMeters !== undefined
+        ? sampleRoadSplinePointAtArc(firstActiveRoadEvt.roadRouteMeters, roadSpline, cum)
+        : null;
+
+    nextLandslide = {
+      ...simulation.landslide,
+      roadDamage: {
+        ...simulation.landslide.roadDamage,
+        ...(targetPt ? { affectedCenterX: targetPt.x, affectedCenterZ: targetPt.z } : {}),
+        crackIntensity: earlyCrack,
+        shoulderErosion: 0,
+        mudCoverage: earlyMud,
+        debrisObstruction: 0,
+        fallenTreeObstruction: 0,
+        culvertOverflowOnRoad: 0,
+        blocked: false,
+      },
+    };
+    anyChanged = true;
   }
 
-  if (!anyChanged) return simulation;
+  if (!anyChanged && !shouldTriggerBridge) return simulation;
   return {
     ...simulation,
     events: adaptedEvents,
-    landslide: nextLandslide,
+    landslide: {
+      ...nextLandslide,
+      hydrology: {
+        ...nextLandslide.hydrology,
+        downstreamRavineAndValley: resolvedDownstreamHydrology,
+      },
+      bridgeFailure: resolvedBridgeFailure,
+    },
   };
 }
 
@@ -631,6 +863,23 @@ export function evaluateActiveSpatialDangerWarning(
   );
 
   if (mode === 'road-watch') {
+    const bf = simulation.landslide.bridgeFailure;
+    if (bf && bf.status !== 'intact' && routeDistance >= 470 && routeDistance <= 652) {
+      const bridgeDist = Math.max(0, Math.round(636.5 - routeDistance));
+      return {
+        active: true,
+        severity: 'danger',
+        headline:
+          bf.status === 'cracking'
+            ? `SLOW DOWN: Bridge Cracking (${bridgeDist} m ahead)!`
+            : `BRIDGE COLLAPSED (${bridgeDist} m ahead) — Take Kachha Road!`,
+        detail:
+          'Sludge surge near settlement is fracturing Lower-Valley Bridge. Slow down or divert onto the W9 Village Kachha Road (Press E or switch to Manual M).',
+        distanceMeters: bridgeDist,
+        beatKind: 'road-blockage',
+      };
+    }
+
     const rd = simulation.landslide.roadDamage;
     if (rd.blocked && routeDistance <= rd.blockedRouteEndMeters && rd.blockedRouteStartMeters - routeDistance <= 60) {
       const dist = Math.max(0, Math.round(rd.blockedRouteStartMeters - routeDistance));

@@ -47,12 +47,23 @@ export interface SlopeWatchState {
   terrainFootState?: TerrainFootState;
   speedMultiplier?: number;
   nearestHazardEventDistanceMeters?: number;
+  groundY?: number;
+  verticalOffset?: number;
+  verticalVelocity?: number;
+  isGrounded?: boolean;
+  isJumping?: boolean;
+  isCrouching?: boolean;
+  isClimbing?: boolean;
+  slopeAngleDeg?: number;
+  stridePhase?: number;
 }
 
 export interface SlopeWatchInput {
   forward: number; // +1 forward (W), -1 backward (S)
   strafe: number; // +1 right (D), -1 left (A)
   sprint: boolean;
+  jump?: boolean; // Space
+  crouch?: boolean; // C or Control (squat)
 }
 
 export interface RoadWatchState {
@@ -75,6 +86,11 @@ export interface RoadWatchState {
   blockedAhead?: boolean;
   assistedHaltedForHazard?: boolean;
   tractionFactor?: number;
+  onKachhaTrack?: boolean;
+  activeKachhaTrackId?: string | null;
+  activeKachhaTrackName?: string | null;
+  kachhaEscapeActive?: boolean;
+  insideHazardZone?: boolean;
 }
 
 export interface RoadWatchInput {

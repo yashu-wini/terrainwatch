@@ -58,13 +58,13 @@ export function HydrologyResponseModule({
       0.33,
     );
     const downstreamRavine = buildStreamSurgeOverlayGeometry(
-      layout.streams.downstreamRavineAndValley.slice(1, 5),
+      layout.streams.downstreamRavineAndValley.slice(1),
       3.4,
-      6.4,
+      7.2,
       heightfield,
       0,
       1.5,
-      0.52,
+      0.55,
     );
     const w4Plume = buildConformingStreamRibbonGeometry({
       start: { x: w4.x, z: w4.z + 4.5 },
@@ -109,10 +109,11 @@ export function HydrologyResponseModule({
   const eastHyd = landslide.hydrology.eastSlopeGully;
   const downHyd = landslide.hydrology.downstreamRavineAndValley;
   const overflow = clamp(landslide.roadDamage.culvertOverflowOnRoad, 0, 1);
+  const bridgeSludge = clamp(landslide.bridgeFailure?.sludgeSurgeIntensity ?? 0, 0, 1);
 
   const mainOpacity = clamp((mainHyd.sedimentLoad - 0.16) * 0.92, 0, 0.86);
   const eastOpacity = clamp((eastHyd.sedimentLoad - 0.18) * 0.82, 0, 0.78);
-  const downOpacity = clamp((downHyd.sedimentLoad - 0.2) * 0.85, 0, 0.8);
+  const downOpacity = clamp(Math.max((downHyd.sedimentLoad - 0.2) * 0.85, bridgeSludge * 0.9), 0, 0.92);
   const surgeIntensity = clamp((mainHyd.flowSpeedMultiplier - 1.0) / 1.4, 0, 1);
 
   return (

@@ -71,12 +71,16 @@ export function evaluateDesiredDisasterAudioCues(
   let desiredBoulderCue: DesiredDisasterSound | null = null;
   let desiredMudCue: DesiredDisasterSound | null = null;
 
+  const bf = ls.bridgeFailure;
+  const bridgeCollapsedDownstream = bf?.status === 'collapsed';
+
   // 1. Seed-scheduled 4-beat cues (already localized ahead of the player/vehicle)
   for (const evt of simulation.events) {
     if (evt.status !== 'active') continue;
 
-    // Tree falling / tilting beat -> tree-break.mp3 at the tree's adapted location
+    // Tree falling / tilting beat -> tree-break.mp3 (suppressed near collapsed bridge)
     if (evt.beatKind === 'tree-fall' || evt.type === 'tilting-tree') {
+      if (bridgeCollapsedDownstream && evt.location.z > 80) continue;
       if (evt.progress >= 0.12 && !activeTreeKey) {
         const treeY = Math.max(evt.location.y, sampleTerrainHeight(heightfield, evt.location.x, evt.location.z));
         activeTreeKey = `beat:${evt.id}:tree-break`;
@@ -186,13 +190,19 @@ export function evaluateDesiredDisasterAudioCues(
   }
 
   // 3. Major moving boulders in DebrisMovementModule during slide / debris flow
+  const hasActiveRoadBoulderBeat = simulation.events.some(
+    (e) =>
+      e.roadRouteMeters !== undefined &&
+      e.status === 'active' &&
+      (e.type === 'roadside-debris' || e.type === 'small-rockfall'),
+  );
   const majorBouldersMoving =
     ls.activeModules.debrisMovement &&
     ls.debrisProgress >= 0.04 &&
     ls.debrisProgress < 0.94 &&
     ls.phase !== 'stabilization-aftermath';
 
-  if (majorBouldersMoving) {
+  if (majorBouldersMoving && (!desiredBoulderCue || !hasActiveRoadBoulderBeat)) {
     const boulderFrac = clamp(ls.debrisProgress, 0, 1);
     const bx = lerp(zone.crownX, zone.toeX, boulderFrac);
     const bz = lerp(zone.crownZ, zone.toeZ, boulderFrac);
@@ -232,7 +242,7 @@ export function evaluateDesiredDisasterAudioCues(
     });
   }
 
-  if (ls.roadDamage.fallenTreeObstruction >= 0.08 && !activeTreeKey) {
+  if (ls.roadDamage.fallenTreeObstruction >= 0.08 && !activeTreeKey && !(bridgeCollapsedDownstream && ls.roadDamage.affectedCenterZ > 80)) {
     const rx = ls.roadDamage.affectedCenterX;
     const rz = ls.roadDamage.affectedCenterZ;
     const ry = sampleTerrainHeight(heightfield, rx, rz) + 1.4;
@@ -249,6 +259,45 @@ export function evaluateDesiredDisasterAudioCues(
       rolloffFactor: 0.58,
       sourceLabel: 'Roadside Timber Collapse',
     });
+  }
+
+  // 5. Lower-Valley Bridge fracture & downstream settlement sludge surge
+  // Emits structural fracture sound FIRST on 'cracking', then continuous sludge roar.
+  if (bf && bf.breakingAudioActive) {
+    const bx = -12.85;
+    const bz = 178.09;
+    const by = Math.max(9.44, sampleTerrainHeight(heightfield, bx, bz)) + 1.2;
+    desired.push({
+      key: 'bridge:fracture-snap',
+      assetId: 'tree-break',
+      x: bx,
+      y: by,
+      z: bz,
+      gain: 1.0,
+      loop: false,
+      refDistance: 55,
+      maxDistance: 440,
+      rolloffFactor: 0.42,
+      sourceLabel: 'Lower-Valley Bridge Fracture',
+    });
+
+    if (bf.sludgeSurgeIntensity >= 0.3 && !desiredMudCue) {
+      const surgeZ = lerp(142, bz, clamp(bf.sludgeSurgeIntensity, 0, 1));
+      const surgeX = lerp(-15, bx, clamp(bf.sludgeSurgeIntensity, 0, 1));
+      desiredMudCue = {
+        key: 'channel:mud-sluge',
+        assetId: 'mud-sluge',
+        x: surgeX,
+        y: sampleTerrainHeight(heightfield, surgeX, surgeZ) + 1.0,
+        z: surgeZ,
+        gain: clamp(0.65 + bf.sludgeSurgeIntensity * 0.35, 0.65, 1.0),
+        loop: true,
+        refDistance: 46,
+        maxDistance: 360,
+        rolloffFactor: 0.45,
+        sourceLabel: 'Settlement Ravine Sludge Surge',
+      };
+    }
   }
 
   if (desiredBoulderCue) {

@@ -1,6 +1,8 @@
 import treeBreakUrl from '../../tree-break.mp3?url';
 import bouldersMovingUrl from '../../boulders_moving.mp3?url';
 import mudSlugeUrl from '../../mud-sluge.mp3?url';
+import mountainWalkStepsUrl from '../../mountain_walk_steps.mp3?url';
+import waterStreamUrl from '../../water_stream.mp3?url';
 import { clamp } from '../terrain/mathHelpers';
 import type { DesiredDisasterSound, DisasterAudioAssetId } from './disasterAudioPlanner';
 
@@ -8,6 +10,13 @@ export const DISASTER_AUDIO_ASSET_URLS: Record<DisasterAudioAssetId, string> = {
   'tree-break': treeBreakUrl,
   'boulders-moving': bouldersMovingUrl,
   'mud-sluge': mudSlugeUrl,
+};
+
+export type AmbientAudioAssetId = 'mountain-walk-steps' | 'water-stream';
+
+export const AMBIENT_AUDIO_ASSET_URLS: Record<AmbientAudioAssetId, string> = {
+  'mountain-walk-steps': mountainWalkStepsUrl,
+  'water-stream': waterStreamUrl,
 };
 
 export type AssetLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -28,6 +37,22 @@ export interface MonsoonAudioController {
   getAssetStatuses: () => Record<DisasterAudioAssetId, AssetLoadStatus>;
   update: (intensityMmHr: number, active: boolean, muted: boolean) => void;
   updateGroundRumble: (intensity: number, pan: number, active: boolean, muted: boolean) => void;
+  updateWaterStream: (
+    streamX: number,
+    streamY: number,
+    streamZ: number,
+    rainIntensityMmHr: number,
+    active: boolean,
+    muted: boolean,
+  ) => void;
+  updateSlopeFootsteps: (
+    isMoving: boolean,
+    sprint: boolean,
+    isCrouching: boolean,
+    isClimbing: boolean,
+    active: boolean,
+    muted: boolean,
+  ) => void;
   triggerSubtleRumble: (muted: boolean) => void;
   updateListener: (position: SpatialVec3, forward: SpatialVec3, up: SpatialVec3) => void;
   syncDisasterCues: (
@@ -84,6 +109,29 @@ export function createMonsoonAudioController(): MonsoonAudioController {
 
   const activeInstances = new Map<string, ActiveSpatialInstance>();
   const triggeredKeysThisRun = new Set<string>();
+  const ambientBuffers = new Map<AmbientAudioAssetId, AudioBuffer>();
+  const ambientLoading = new Set<AmbientAudioAssetId>();
+  let streamNode: { source: AudioBufferSourceNode; gain: GainNode; panner: PannerNode } | null = null;
+  let footstepNode: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+
+  const loadAmbientBuffer = (audioCtx: AudioContext, id: AmbientAudioAssetId) => {
+    if (ambientBuffers.has(id) || ambientLoading.has(id) || typeof fetch !== 'function') return;
+    ambientLoading.add(id);
+    const url = AMBIENT_AUDIO_ASSET_URLS[id];
+    void fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        return res.arrayBuffer();
+      })
+      .then((arr) => audioCtx.decodeAudioData(arr))
+      .then((decoded) => {
+        ambientLoading.delete(id);
+        if (!disposed) ambientBuffers.set(id, decoded);
+      })
+      .catch(() => {
+        ambientLoading.delete(id);
+      });
+  };
 
   const loadAssetBuffer = (audioCtx: AudioContext, assetId: DisasterAudioAssetId) => {
     const currentStatus = assetStatuses.get(assetId);
@@ -119,6 +167,8 @@ export function createMonsoonAudioController(): MonsoonAudioController {
     loadAssetBuffer(audioCtx, 'tree-break');
     loadAssetBuffer(audioCtx, 'boulders-moving');
     loadAssetBuffer(audioCtx, 'mud-sluge');
+    loadAmbientBuffer(audioCtx, 'mountain-walk-steps');
+    loadAmbientBuffer(audioCtx, 'water-stream');
   };
 
   const ensureContext = (): AudioContext | null => {
@@ -190,16 +240,74 @@ export function createMonsoonAudioController(): MonsoonAudioController {
     }
   };
 
+  const triggerBridgeBreakTransient = (audioCtx: AudioContext, cue: DesiredDisasterSound) => {
+    if (!disasterMasterGain || audioCtx.state === 'suspended') return;
+    const now = audioCtx.currentTime;
+    const panner = audioCtx.createPanner();
+    panner.panningModel = 'equalpower';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = cue.refDistance;
+    panner.maxDistance = cue.maxDistance;
+    panner.rolloffFactor = cue.rolloffFactor;
+    applyPannerCoords(panner, cue, now, true);
+    panner.connect(disasterMasterGain);
+
+    // Low concrete/masonry structural thud
+    const subOsc = audioCtx.createOscillator();
+    const subGain = audioCtx.createGain();
+    subOsc.type = 'sawtooth';
+    subOsc.frequency.setValueAtTime(110, now);
+    subOsc.frequency.exponentialRampToValueAtTime(32, now + 0.75);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.32, now + 0.03);
+    subGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.85);
+    subOsc.connect(subGain);
+    subGain.connect(panner);
+    subOsc.start(now);
+    subOsc.stop(now + 0.9);
+
+    // Crisp concrete/steel cracking noise burst
+    const len = Math.floor(audioCtx.sampleRate * 0.65);
+    const noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const ch = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.exp(-i / (audioCtx.sampleRate * 0.16));
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noiseSrc = audioCtx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.Q.value = 1.4;
+    const nGain = audioCtx.createGain();
+    nGain.gain.setValueAtTime(0.45, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    noiseSrc.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(panner);
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 0.65);
+  };
+
   const startSpatialCue = (audioCtx: AudioContext, cue: DesiredDisasterSound) => {
     if (!disasterMasterGain || audioCtx.state === 'suspended') return;
+    if (!cue.loop && triggeredKeysThisRun.has(cue.key)) return;
+
     const buffer = assetBuffers.get(cue.assetId);
-    if (!buffer) {
+    if (cue.key === 'bridge:fracture-snap') {
+      triggeredKeysThisRun.add(cue.key);
+      triggerBridgeBreakTransient(audioCtx, cue);
+      if (!buffer) {
+        loadAssetBuffer(audioCtx, cue.assetId);
+        return;
+      }
+    } else if (!buffer) {
       loadAssetBuffer(audioCtx, cue.assetId);
       return;
     }
 
     if (!cue.loop) {
-      if (triggeredKeysThisRun.has(cue.key)) return;
       triggeredKeysThisRun.add(cue.key);
     }
 
@@ -281,6 +389,112 @@ export function createMonsoonAudioController(): MonsoonAudioController {
 
     updateGroundRumble(_intensity: number, _pan: number, _active: boolean, _muted: boolean) {
       // Continuous oscillator loop removed to keep background completely silent and tick-free.
+    },
+
+    updateWaterStream(
+      streamX: number,
+      streamY: number,
+      streamZ: number,
+      rainIntensityMmHr: number,
+      active: boolean,
+      muted: boolean,
+    ) {
+      if (!active || muted) {
+        if (ctx && streamNode) {
+          setAudioParamSmooth(streamNode.gain.gain, 0.0001, ctx.currentTime, 0.08);
+        }
+        return;
+      }
+      const audioCtx = ensureContext();
+      if (!audioCtx || audioCtx.state === 'suspended') return;
+      const buf = ambientBuffers.get('water-stream');
+      if (!buf) {
+        loadAmbientBuffer(audioCtx, 'water-stream');
+        return;
+      }
+      const now = audioCtx.currentTime;
+      if (!streamNode) {
+        const source = audioCtx.createBufferSource();
+        source.buffer = buf;
+        source.loop = true;
+        if (buf.duration > 0.3) {
+          source.loopStart = 0.05;
+          source.loopEnd = Math.max(0.15, buf.duration - 0.05);
+        }
+        const panner = audioCtx.createPanner();
+        panner.panningModel = 'equalpower';
+        panner.distanceModel = 'inverse';
+        panner.refDistance = 26;
+        panner.maxDistance = 220;
+        panner.rolloffFactor = 0.55;
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+        source.connect(panner);
+        panner.connect(gain);
+        gain.connect(audioCtx.destination);
+        source.start(now);
+        streamNode = { source, gain, panner };
+      }
+
+      if (streamNode.panner.positionX) {
+        setAudioParamSmooth(streamNode.panner.positionX, streamX, now, 0.08);
+        setAudioParamSmooth(streamNode.panner.positionY, streamY, now, 0.08);
+        setAudioParamSmooth(streamNode.panner.positionZ, streamZ, now, 0.08);
+      }
+
+      // Very quiet ambient stream volume — automatically ducks down whenever disaster cues or heavy storm are active
+      const loudDisasterActive = activeInstances.size > 0;
+      const rainDuck = clamp(1 - (rainIntensityMmHr - 18) / 45, 0.25, 1);
+      const targetGain = loudDisasterActive ? 0.004 : 0.038 * rainDuck;
+      setAudioParamSmooth(streamNode.gain.gain, targetGain, now, 0.14);
+    },
+
+    updateSlopeFootsteps(
+      isMoving: boolean,
+      sprint: boolean,
+      isCrouching: boolean,
+      isClimbing: boolean,
+      active: boolean,
+      muted: boolean,
+    ) {
+      if (!active || muted || !isMoving) {
+        if (ctx && footstepNode) {
+          setAudioParamSmooth(footstepNode.gain.gain, 0.0001, ctx.currentTime, 0.04);
+        }
+        return;
+      }
+      const audioCtx = ensureContext();
+      if (!audioCtx || audioCtx.state === 'suspended') return;
+      const buf = ambientBuffers.get('mountain-walk-steps');
+      if (!buf) {
+        loadAmbientBuffer(audioCtx, 'mountain-walk-steps');
+        return;
+      }
+      const now = audioCtx.currentTime;
+      if (!footstepNode) {
+        const source = audioCtx.createBufferSource();
+        source.buffer = buf;
+        source.loop = true;
+        if (buf.duration > 0.3) {
+          source.loopStart = 0.04;
+          source.loopEnd = Math.max(0.12, buf.duration - 0.04);
+        }
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+        source.connect(gain);
+        gain.connect(audioCtx.destination);
+        source.start(now);
+        footstepNode = { source, gain };
+      }
+
+      const rate = sprint ? 1.24 : isCrouching ? 0.78 : isClimbing ? 0.92 : 1.0;
+      if (typeof footstepNode.source.playbackRate.setTargetAtTime === 'function') {
+        footstepNode.source.playbackRate.setTargetAtTime(rate, now, 0.06);
+      }
+      const loudDisasterActive = activeInstances.size > 0;
+      const baseGain = sprint ? 0.085 : isCrouching ? 0.036 : 0.062;
+      const targetGain = loudDisasterActive ? baseGain * 0.65 : baseGain;
+      setAudioParamSmooth(footstepNode.gain.gain, targetGain, now, 0.04);
     },
 
     triggerSubtleRumble(muted: boolean) {
@@ -389,6 +603,9 @@ export function createMonsoonAudioController(): MonsoonAudioController {
         fadeOutAndStopInstance(inst, 0.08);
       }
       activeInstances.clear();
+      if (ctx && footstepNode) {
+        setAudioParamSmooth(footstepNode.gain.gain, 0.0001, ctx.currentTime, 0.04);
+      }
     },
 
     dispose() {
@@ -398,6 +615,15 @@ export function createMonsoonAudioController(): MonsoonAudioController {
       }
       activeInstances.clear();
       triggeredKeysThisRun.clear();
+
+      try {
+        streamNode?.source.stop();
+        footstepNode?.source.stop();
+      } catch {
+        // Ignore already stopped ambient nodes
+      }
+      streamNode = null;
+      footstepNode = null;
 
       if (ctx) {
         void ctx.close().catch(() => {});

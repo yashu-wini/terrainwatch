@@ -10,13 +10,15 @@ import {
   ENTERABLE_HOUSE_INTERIOR,
   HOUSE_LANE_MIN_CLEARANCE,
   HOUSE_ROAD_MIN_CLEARANCE,
+  KACHHA_TRACKS,
   MONITORING_STATION,
   SETTLEMENT_HOUSES,
   VILLAGE_LANE_POINTS,
   computeHouseFoundation,
   type HouseFootprint,
+  type KachhaTrackSpec,
 } from './settlementLayout';
-import { projectOntoPolyline } from '../terrain/mathHelpers';
+import { projectOntoPolyline, sampleCentripetalCatmullRom } from '../terrain/mathHelpers';
 
 export interface SettlementAndSheltersProps {
   readonly heightfield: TerrainHeightfield;
@@ -125,6 +127,129 @@ function buildVillageLaneGeometry(heightfield: TerrainHeightfield): THREE.Buffer
   geom.setIndex(indices);
   geom.computeVertexNormals();
   return geom;
+}
+
+export interface KachhaTrackGeometries {
+  readonly id: string;
+  readonly earthBed: THREE.BufferGeometry;
+  readonly wheelRuts: THREE.BufferGeometry;
+}
+
+/**
+ * Samples a terrain-conforming 3-column ribbon along a kachha earth track centerline
+ * (compacted soil bed + dual worn wheel-rut tracks), with zero asphalt or lane markings.
+ */
+export function buildKachhaTrackGeometries(
+  track: KachhaTrackSpec,
+  heightfield: TerrainHeightfield,
+): KachhaTrackGeometries {
+  const pts2d = track.points.map((p) => ({
+    x: p.x,
+    y: sampleTerrainHeight(heightfield, p.x, p.z),
+    z: p.z,
+  }));
+  // 20 samples per segment keeps spacing (~1.2-1.8 m) finer than the 2 m terrain grid
+  const sampled = sampleCentripetalCatmullRom(pts2d, 20);
+  const count = sampled.length;
+  const hw = track.halfWidthMeters;
+
+  const bedPositions = new Float32Array(count * 3 * 3);
+  const bedIndices = new Uint32Array((count - 1) * 12);
+
+  // Two narrow wheel ruts at -0.52*hw and +0.52*hw
+  const rutWidthHalf = Math.min(0.24, hw * 0.2);
+  const rutPositions = new Float32Array(count * 4 * 3);
+  const rutIndices: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const prev = sampled[Math.max(0, i - 1)];
+    const next = sampled[Math.min(count - 1, i + 1)];
+    const cur = sampled[i];
+    const dx = next.x - prev.x;
+    const dz = next.z - prev.z;
+    const len = Math.max(1e-5, Math.hypot(dx, dz));
+    const rx = -dz / len;
+    const rz = dx / len;
+
+    const lx = cur.x - rx * hw;
+    const lz = cur.z - rz * hw;
+    const rxP = cur.x + rx * hw;
+    const rzP = cur.z + rz * hw;
+
+    const bBase = i * 3;
+    bedPositions[bBase * 3] = lx;
+    bedPositions[bBase * 3 + 1] = sampleTerrainHeight(heightfield, lx, lz) + 0.075;
+    bedPositions[bBase * 3 + 2] = lz;
+
+    bedPositions[(bBase + 1) * 3] = cur.x;
+    bedPositions[(bBase + 1) * 3 + 1] = sampleTerrainHeight(heightfield, cur.x, cur.z) + 0.095;
+    bedPositions[(bBase + 1) * 3 + 2] = cur.z;
+
+    bedPositions[(bBase + 2) * 3] = rxP;
+    bedPositions[(bBase + 2) * 3 + 1] = sampleTerrainHeight(heightfield, rxP, rzP) + 0.075;
+    bedPositions[(bBase + 2) * 3 + 2] = rzP;
+
+    const rutCenter = hw * 0.52;
+    const offsets = [
+      -rutCenter - rutWidthHalf,
+      -rutCenter + rutWidthHalf,
+      rutCenter - rutWidthHalf,
+      rutCenter + rutWidthHalf,
+    ];
+    for (let j = 0; j < 4; j++) {
+      const vx = cur.x + rx * offsets[j];
+      const vz = cur.z + rz * offsets[j];
+      const vIdx = i * 4 + j;
+      rutPositions[vIdx * 3] = vx;
+      rutPositions[vIdx * 3 + 1] = sampleTerrainHeight(heightfield, vx, vz) + 0.11;
+      rutPositions[vIdx * 3 + 2] = vz;
+    }
+  }
+
+  let bIdx = 0;
+  for (let i = 0; i < count - 1; i++) {
+    const aL = i * 3;
+    const aC = aL + 1;
+    const aR = aL + 2;
+    const bL = aL + 3;
+    const bC = aL + 4;
+    const bR = aL + 5;
+    bedIndices[bIdx++] = aL;
+    bedIndices[bIdx++] = aC;
+    bedIndices[bIdx++] = bL;
+    bedIndices[bIdx++] = aC;
+    bedIndices[bIdx++] = bC;
+    bedIndices[bIdx++] = bL;
+    bedIndices[bIdx++] = aC;
+    bedIndices[bIdx++] = aR;
+    bedIndices[bIdx++] = bC;
+    bedIndices[bIdx++] = aR;
+    bedIndices[bIdx++] = bR;
+    bedIndices[bIdx++] = bC;
+
+    const r0 = i * 4;
+    const r1 = r0 + 4;
+    // Left rut quad
+    rutIndices.push(r0, r0 + 1, r1, r0 + 1, r1 + 1, r1);
+    // Right rut quad
+    rutIndices.push(r0 + 2, r0 + 3, r1 + 2, r0 + 3, r1 + 3, r1 + 2);
+  }
+
+  const earthBed = new THREE.BufferGeometry();
+  earthBed.setAttribute('position', new THREE.BufferAttribute(bedPositions, 3));
+  earthBed.setIndex(new THREE.BufferAttribute(bedIndices, 1));
+  earthBed.computeVertexNormals();
+  earthBed.computeBoundingBox();
+  earthBed.computeBoundingSphere();
+
+  const wheelRuts = new THREE.BufferGeometry();
+  wheelRuts.setAttribute('position', new THREE.BufferAttribute(rutPositions, 3));
+  wheelRuts.setIndex(rutIndices);
+  wheelRuts.computeVertexNormals();
+  wheelRuts.computeBoundingBox();
+  wheelRuts.computeBoundingSphere();
+
+  return { id: track.id, earthBed, wheelRuts };
 }
 
 function WallWithWindow({
@@ -540,12 +665,25 @@ export function SettlementAndShelters({
     () => buildVillageLaneGeometry(heightfield),
     [heightfield],
   );
+  const kachhaTrackGeoms = useMemo(
+    () => KACHHA_TRACKS.map((track) => buildKachhaTrackGeometries(track, heightfield)),
+    [heightfield],
+  );
 
   useEffect(() => {
     return () => {
       villageLaneGeom.dispose();
     };
   }, [villageLaneGeom]);
+
+  useEffect(() => {
+    return () => {
+      for (const g of kachhaTrackGeoms) {
+        g.earthBed.dispose();
+        g.wheelRuts.dispose();
+      }
+    };
+  }, [kachhaTrackGeoms]);
 
   const hut = MONITORING_STATION.hut;
   const hutGroundY = sampleFootprintMinY(
@@ -673,10 +811,32 @@ export function SettlementAndShelters({
         </group>
       </group>
 
-      {/* Region 5: Village Spur Lane, Houses & Utility Poles */}
+      {/* Region 5: Village Spur Lane, Kachha Escape Tracks, Houses & Utility Poles */}
       <mesh geometry={villageLaneGeom} receiveShadow>
         <meshStandardMaterial color="#706253" roughness={0.94} />
       </mesh>
+      {kachhaTrackGeoms.map((trackGeom) => (
+        <group key={trackGeom.id} name={trackGeom.id}>
+          <mesh geometry={trackGeom.earthBed} receiveShadow>
+            <meshStandardMaterial
+              color="#7b6349"
+              roughness={0.97}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              polygonOffsetUnits={-1}
+            />
+          </mesh>
+          <mesh geometry={trackGeom.wheelRuts} receiveShadow>
+            <meshStandardMaterial
+              color="#594634"
+              roughness={0.98}
+              polygonOffset
+              polygonOffsetFactor={-2}
+              polygonOffsetUnits={-2}
+            />
+          </mesh>
+        </group>
+      ))}
 
       {validHouses.map((house) =>
         house.id === ENTERABLE_HOUSE_ID ? (

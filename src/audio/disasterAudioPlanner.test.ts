@@ -14,6 +14,7 @@ import {
   type DisasterAudioAssetId,
 } from './disasterAudioPlanner';
 import {
+  AMBIENT_AUDIO_ASSET_URLS,
   DISASTER_AUDIO_ASSET_URLS,
   createMonsoonAudioController,
 } from './monsoonAudio';
@@ -142,17 +143,30 @@ describe('Disaster Audio Integration (tree-break, boulders_moving, mud-sluge)', 
       Math.min(adapted.landslide.failureZone.midX, adapted.landslide.failureZone.toeX) - 1,
     );
 
-    // Road Watch: active road debris/tree beat places audio at vehicle's ahead road coordinates
-    const simRoad = stepTo(7777, 15);
+    // Road Watch: after the 20 s clear drive, active road debris/rockfall beat places audio at vehicle's ahead road coordinates
+    const simRoad = stepTo(7777, 27);
     const roadLocked = new Map<string, AdaptedCueAnchor>();
     const adaptedRoad = adaptSimulationEventsForRoadWatch(simRoad, 65, heightfield, roadLocked, layout);
     const roadDesired = evaluateDesiredDisasterAudioCues(adaptedRoad, heightfield);
     const roadDebrisEvt = adaptedRoad.events.find((e) => e.type === 'roadside-debris');
     const roadBoulderCue = roadDesired.find((d) => d.assetId === 'boulders-moving');
+    const activeRoadBoulderEvts = adaptedRoad.events.filter(
+      (e) => e.status === 'active' && (e.type === 'roadside-debris' || e.type === 'small-rockfall'),
+    );
     expect(roadDebrisEvt).toBeDefined();
     expect(roadBoulderCue).toBeDefined();
-    expect(roadBoulderCue!.x).toBeCloseTo(roadDebrisEvt!.location.x, 1);
-    expect(roadBoulderCue!.z).toBeCloseTo(roadDebrisEvt!.location.z, 1);
+    expect(
+      activeRoadBoulderEvts.some((e) => {
+        const dLoc = Math.hypot(roadBoulderCue!.x - e.location.x, roadBoulderCue!.z - e.location.z);
+        const dSec = e.secondaryLocation
+          ? Math.hypot(
+              roadBoulderCue!.x - e.secondaryLocation.x,
+              roadBoulderCue!.z - e.secondaryLocation.z,
+            )
+          : Infinity;
+        return Math.min(dLoc, dSec) < 3.0;
+      }),
+    ).toBe(true);
   });
 
   it('plays cues without restarting every frame, updates 3D PannerNode, and cleans up on reset', async () => {
@@ -344,5 +358,46 @@ describe('Disaster Audio Integration (tree-break, boulders_moving, mud-sluge)', 
     expect(startedSources[initialSourcesCount + 1].stopCalls).toBe(1);
 
     controller.dispose();
+  });
+
+  it('plays bridge breaking audio FIRST before Lower-Valley Bridge collapses ahead of approaching vehicle', () => {
+    let sim = createSimulationState(1042, heightfield, 1, layout);
+    const locked = new Map<string, AdaptedCueAnchor>();
+
+    // Drive past W8 toward W9/Settlement (arc = 520 m, 116 m before the bridge at 636.5 m)
+    sim = stepSimulationState(sim, 0.2, false);
+    const atCracking = adaptSimulationEventsForRoadWatch(sim, 520, heightfield, locked, layout);
+    expect(atCracking.landslide.bridgeFailure.status).toBe('cracking');
+    expect(atCracking.landslide.bridgeFailure.breakingAudioActive).toBe(true);
+
+    const crackAudio = evaluateDesiredDisasterAudioCues(atCracking, heightfield);
+    const fractureCue = crackAudio.find((c) => c.key === 'bridge:fracture-snap');
+    expect(fractureCue).toBeDefined();
+    expect(fractureCue!.x).toBeCloseTo(layout.bridges[0].x, 1);
+    expect(fractureCue!.z).toBeCloseTo(layout.bridges[0].z, 1);
+
+    // Advance 2.3 s -> bridge transitions to collapsed while sludge surges past settlement
+    for (let i = 0; i < 23; i++) {
+      sim = stepSimulationState(sim, 0.1, false);
+    }
+    const atCollapsed = adaptSimulationEventsForRoadWatch(sim, 545, heightfield, locked, layout);
+    expect(atCollapsed.landslide.bridgeFailure.status).toBe('collapsed');
+    expect(atCollapsed.landslide.bridgeFailure.sludgeSurgeIntensity).toBeGreaterThan(0.75);
+
+    const collapseAudio = evaluateDesiredDisasterAudioCues(atCollapsed, heightfield);
+    expect(collapseAudio.some((c) => c.key === 'bridge:fracture-snap')).toBe(true);
+    expect(collapseAudio.some((c) => c.assetId === 'mud-sluge')).toBe(true);
+  });
+
+  it('references mountain_walk_steps and water_stream and manages quiet stream & footstep playback', () => {
+    expect(AMBIENT_AUDIO_ASSET_URLS['mountain-walk-steps']).toContain('mountain_walk_steps');
+    expect(AMBIENT_AUDIO_ASSET_URLS['water-stream']).toContain('water_stream');
+
+    const ctrl = createMonsoonAudioController();
+    // Safe no-op calls in non-DOM environment without throwing
+    ctrl.updateWaterStream(-15, 13, 45, 5, true, false);
+    ctrl.updateSlopeFootsteps(true, false, false, true, true, false);
+    ctrl.updateSlopeFootsteps(false, false, false, false, true, false);
+    ctrl.dispose();
   });
 });

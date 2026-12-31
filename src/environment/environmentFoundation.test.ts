@@ -10,13 +10,18 @@ import {
   CANDIDATE_SHELTERS,
   HOUSE_LANE_MIN_CLEARANCE,
   HOUSE_ROAD_MIN_CLEARANCE,
+  KACHHA_TRACKS,
   MONITORING_STATION,
   SETTLEMENT_HOUSES,
   VILLAGE_LANE_POINTS,
+  buildKachhaTrackGeometries,
+  buildRoadExtensionGeometries,
   buildRoadGeometries,
   buildStreamRibbonGeometry,
   generateEnvironmentPlacements,
 } from './index';
+import { createInitialLandslideState } from '../simulation/landslideModel';
+import { evaluateCandidateShelters } from '../simulation/shelterEvaluation';
 
 describe('TerrainWatch Static Environment (Task 1)', () => {
   const layout = DEFAULT_WORLD_LAYOUT;
@@ -225,5 +230,118 @@ describe('TerrainWatch Static Environment (Task 1)', () => {
     expect(pos.count).toBe(257 * 2 * 4);
     expect(index.count).toBe(256 * 2 * 3 * 4);
     skirt.dispose();
+  });
+
+  it('builds a terrain-conforming southwest road extension clear of streams and vegetation', () => {
+    const ext = buildRoadExtensionGeometries(heightfield, layout);
+    expect(ext).not.toBeNull();
+    if (!ext) return;
+
+    const w10 = layout.road.waypoints[layout.road.waypoints.length - 1];
+    const first = ext.stations[0];
+    const last = ext.stations[ext.stations.length - 1];
+    expect(first.x).toBeCloseTo(w10.x, 3);
+    expect(first.z).toBeCloseTo(w10.z, 3);
+    expect(last.z).toBeLessThan(140);
+    expect(ext.stations[ext.stations.length - 1].cumulativeDistance).toBeGreaterThan(240);
+
+    // Zero buried or floating vertices across left, center, and right columns of roadSurface
+    const pos = ext.roadSurface.getAttribute('position');
+    expect(pos.count).toBe(ext.stations.length * 3);
+    let buried = 0;
+    let floating = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const rx = pos.getX(i);
+      const ry = pos.getY(i);
+      const rz = pos.getZ(i);
+      const gy = sampleTerrainHeight(heightfield, rx, rz);
+      const clearance = ry - gy;
+      if (clearance < 0.05) buried++;
+      if (clearance > 0.72) floating++;
+    }
+    expect(buried).toBe(0);
+    expect(floating).toBe(0);
+
+    // Must not cross any stream channel or overlap trees
+    const streams = Object.values(layout.streams);
+    let minStreamDist = Infinity;
+    for (const s of ext.stations) {
+      for (const stream of streams) {
+        const d = projectOntoPolyline(s.x, s.z, stream).distance;
+        if (d < minStreamDist) minStreamDist = d;
+      }
+    }
+    expect(minStreamDist).toBeGreaterThanOrEqual(25);
+
+    const extSpline = ext.stations.map((s) => ({ x: s.x, y: s.y, z: s.z }));
+    let treeViolation = 0;
+    for (const t of [...placements.tallTrees, ...placements.broadleafTrees, ...placements.palms]) {
+      if (projectOntoPolyline(t.x, t.z, extSpline).distance < 9.4) {
+        treeViolation++;
+      }
+    }
+    expect(treeViolation).toBe(0);
+
+    ext.roadSurface.dispose();
+    ext.roadShoulders.dispose();
+    ext.centerLine.dispose();
+    ext.turnaroundApron.dispose();
+  });
+
+  it('builds walkable, stream-free kachha escape tracks conforming cleanly to terrain and shelter checks', () => {
+    expect(KACHHA_TRACKS.length).toBeGreaterThanOrEqual(2);
+    const streams = Object.values(layout.streams);
+    const scarp = layout.regions.exposedScarpFace;
+    const fz = createInitialLandslideState(1042, heightfield, 'gradual-monsoon', layout).failureZone;
+    const shelterReport = evaluateCandidateShelters(heightfield, fz, layout);
+
+    for (const track of KACHHA_TRACKS) {
+      const geom = buildKachhaTrackGeometries(track, heightfield);
+      const bedPos = geom.earthBed.getAttribute('position');
+      const rutPos = geom.wheelRuts.getAttribute('position');
+
+      let buried = 0;
+      let floating = 0;
+      for (let i = 0; i < bedPos.count; i++) {
+        const x = bedPos.getX(i);
+        const y = bedPos.getY(i);
+        const z = bedPos.getZ(i);
+        const gy = sampleTerrainHeight(heightfield, x, z);
+        const cl = y - gy;
+        if (cl < 0.03) buried++;
+        if (cl > 0.25) floating++;
+
+        for (const stream of streams) {
+          expect(projectOntoPolyline(x, z, stream).distance).toBeGreaterThan(22);
+        }
+        const insideScarp =
+          x >= scarp.minX && x <= scarp.maxX && z >= scarp.minZ && z <= scarp.maxZ;
+        expect(insideScarp).toBe(false);
+      }
+
+      for (let i = 0; i < rutPos.count; i++) {
+        const gy = sampleTerrainHeight(heightfield, rutPos.getX(i), rutPos.getZ(i));
+        expect(rutPos.getY(i) - gy).toBeGreaterThan(0.05);
+        expect(rutPos.getY(i) - gy).toBeLessThan(0.25);
+      }
+
+      expect(buried).toBe(0);
+      expect(floating).toBe(0);
+
+      // Shelter labeling honesty check
+      if (track.leadsToValidatedShelter) {
+        const evalEntry = shelterReport.evaluations.find((e) => e.id === track.leadsToValidatedShelter);
+        expect(evalEntry?.validatedSafe).toBe(true);
+      }
+
+      // Trees must not block kachha tracks
+      const kSpline = track.points.map((p) => ({ x: p.x, y: 0, z: p.z }));
+      for (const t of [...placements.tallTrees, ...placements.broadleafTrees, ...placements.palms]) {
+        expect(projectOntoPolyline(t.x, t.z, kSpline).distance).toBeGreaterThanOrEqual(3.0);
+      }
+
+      geom.earthBed.dispose();
+      geom.wheelRuts.dispose();
+    }
   });
 });

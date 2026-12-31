@@ -186,6 +186,14 @@ export function createInitialLandslideState(
       blockedRouteEndMeters: roadSpan.endMeters,
       safeStopRouteMeters: roadSpan.safeStopMeters,
     },
+    bridgeFailure: {
+      bridgeId: layout.bridges[0]?.id ?? 'lower-valley-bridge',
+      status: 'intact',
+      breakingAudioActive: false,
+      collapseProgress: 0,
+      sludgeSurgeIntensity: 0,
+      crackingStartedAtSec: null,
+    },
     activeModules: {
       terrainFailure: false,
       vegetationFailure: false,
@@ -365,6 +373,33 @@ export function stepLandslideState(
     playerVehicleResponse: preFailureIntensity >= 0.32 || triggered,
   };
 
+  // Lower-Valley Bridge near Settlement: sludge surge down downstreamRavineAndValley
+  // triggers cracking + breaking audio FIRST (2.1 s warning window), then deck collapse.
+  const downstreamSediment = hydrology.downstreamRavineAndValley.sedimentLoad;
+  const bridgeShouldTrigger =
+    prev.bridgeFailure.status !== 'intact' ||
+    downstreamSediment >= 0.56 ||
+    (triggered && postTriggerSeconds >= 10.5);
+
+  let bridgeFailure = prev.bridgeFailure;
+  if (bridgeShouldTrigger) {
+    const startSec = prev.bridgeFailure.crackingStartedAtSec ?? elapsedSeconds;
+    const bridgeAge = Math.max(0, elapsedSeconds - startSec);
+    const isCollapsed = bridgeAge >= 2.1;
+    bridgeFailure = {
+      bridgeId: prev.bridgeFailure.bridgeId,
+      status: isCollapsed ? 'collapsed' : 'cracking',
+      breakingAudioActive: true,
+      collapseProgress: isCollapsed
+        ? clamp(0.16 + (bridgeAge - 2.1) / 1.4, 0.16, 1)
+        : clamp((bridgeAge / 2.1) * 0.1, 0.02, 0.1),
+      sludgeSurgeIntensity: isCollapsed
+        ? clamp(0.75 + (bridgeAge - 2.1) * 0.18, 0.75, 1)
+        : clamp(0.32 + (bridgeAge / 2.1) * 0.43, 0.32, 0.75),
+      crackingStartedAtSec: startSec,
+    };
+  }
+
   return {
     triggered,
     landslide: {
@@ -379,6 +414,7 @@ export function stepLandslideState(
       aftermathSettled,
       hydrology,
       roadDamage,
+      bridgeFailure,
       activeModules,
     },
   };

@@ -15,6 +15,7 @@ import type { TerrainHeightfield } from '../terrain/terrainTypes';
 import { clusterDensity2D, createSeededRng } from './seededRng';
 import {
   CANDIDATE_SHELTERS,
+  KACHHA_TRACKS,
   MONITORING_STATION,
   PLANTATION_PATCH_BOUNDS,
   SETTLEMENT_HOUSES,
@@ -58,6 +59,8 @@ function isInsideExcludedZones(
   x: number,
   z: number,
   roadSpline: readonly WorldCoordinate[],
+  extRoadSpline: readonly WorldCoordinate[],
+  kachhaSplines: readonly (readonly WorldCoordinate[])[],
   streams: readonly (readonly WorldCoordinate[])[],
   layout: WorldLayoutConfig,
   clearanceMargin: number,
@@ -67,6 +70,12 @@ function isInsideExcludedZones(
   const roadProj = projectOntoPolyline(x, z, roadSpline);
   const baseRoadClearance = isTreeOrPalm ? 9.5 : 6.8;
   if (roadProj.distance < baseRoadClearance + clearanceMargin) return true;
+
+  // Keep clear of southwest road extension corridor
+  if (extRoadSpline.length > 1) {
+    const extProj = projectOntoPolyline(x, z, extRoadSpline);
+    if (extProj.distance < baseRoadClearance + clearanceMargin) return true;
+  }
 
   // Extra clearance around culvert & bridge approaches
   for (const culvert of layout.culverts) {
@@ -79,6 +88,14 @@ function isInsideExcludedZones(
   // Keep clear of village lane
   const laneProj = projectOntoPolyline(x, z, VILLAGE_LANE_POINTS);
   if (laneProj.distance < (isTreeOrPalm ? 6.8 : 4.5) + clearanceMargin) return true;
+
+  // Keep clear of kachha escape tracks so footpaths stay unobstructed and walkable
+  const kachhaClearance = isTreeOrPalm ? 3.2 : 2.0;
+  for (const kSpline of kachhaSplines) {
+    if (projectOntoPolyline(x, z, kSpline).distance < kachhaClearance + clearanceMargin) {
+      return true;
+    }
+  }
 
   // Keep clear of streams and gullies
   const streamDist = minDistanceToStreams(x, z, streams);
@@ -133,6 +150,16 @@ export function generateEnvironmentPlacements(
 ): EnvironmentPlacements {
   const rng = createSeededRng(seed);
   const roadSpline = sampleCentripetalCatmullRom(layout.road.waypoints, 24);
+  const extRoadSpline =
+    layout.roadExtension && layout.roadExtension.waypoints.length >= 2
+      ? sampleCentripetalCatmullRom(layout.roadExtension.waypoints, 24)
+      : [];
+  const kachhaSplines = KACHHA_TRACKS.map((track) =>
+    sampleCentripetalCatmullRom(
+      track.points.map((p) => ({ x: p.x, y: 0, z: p.z })),
+      14,
+    ),
+  );
   const allStreams: readonly (readonly WorldCoordinate[])[] = [
     layout.streams.mainSlopeGully,
     layout.streams.eastSlopeGully,
@@ -162,7 +189,7 @@ export function generateEnvironmentPlacements(
     const toneShift = (rng() - 0.5) * 0.14;
 
     if (isInsideExposedScarpCore(x, z, layout)) continue;
-    if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 1.5, true)) continue;
+    if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 1.5, true)) continue;
 
     // Keep plantation patch free for neat plantation rows
     if (
@@ -219,7 +246,7 @@ export function generateEnvironmentPlacements(
     attempts++;
     const x = -95 + rng() * 265;
     const z = 15 + rng() * 215;
-    if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 1.2, true)) continue;
+    if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 1.2, true)) continue;
 
     const y = sampleTerrainHeight(heightfield, x, z);
     const slope = sampleTerrainSlopeDegrees(heightfield, x, z);
@@ -243,7 +270,7 @@ export function generateEnvironmentPlacements(
     const z = minBound + rng() * span;
 
     if (isInsideExposedScarpCore(x, z, layout)) continue;
-    if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 0.5)) continue;
+    if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 0.5)) continue;
 
     const slope = sampleTerrainSlopeDegrees(heightfield, x, z);
     if (slope > 35) continue;
@@ -270,7 +297,7 @@ export function generateEnvironmentPlacements(
     const z = minBound + rng() * span;
 
     if (isInsideExposedScarpCore(x, z, layout)) continue;
-    if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 0.2)) continue;
+    if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 0.2)) continue;
 
     const slope = sampleTerrainSlopeDegrees(heightfield, x, z);
     if (slope > 25) continue;
@@ -302,7 +329,7 @@ export function generateEnvironmentPlacements(
       const dist = 3 + rng() * 22;
       const x = anchor.x + Math.cos(angle) * dist;
       const z = anchor.z + Math.sin(angle) * dist;
-      if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 0.0)) continue;
+      if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 0.0)) continue;
       const y = sampleTerrainHeight(heightfield, x, z);
       const scale = 0.65 + rng() * 1.45;
       rocks.push({
@@ -322,7 +349,7 @@ export function generateEnvironmentPlacements(
     attempts++;
     const x = minBound + rng() * span;
     const z = minBound + rng() * span;
-    if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 0.2)) continue;
+    if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 0.2)) continue;
 
     const slope = sampleTerrainSlopeDegrees(heightfield, x, z);
     if (slope < 18 && rng() < 0.78) continue;
@@ -352,7 +379,7 @@ export function generateEnvironmentPlacements(
     ) {
       const x = px + (rng() - 0.5) * 0.8;
       const z = pz + (rng() - 0.5) * 0.8;
-      if (isInsideExcludedZones(x, z, roadSpline, allStreams, layout, 0.3)) continue;
+      if (isInsideExcludedZones(x, z, roadSpline, extRoadSpline, kachhaSplines, allStreams, layout, 0.3)) continue;
       const y = sampleTerrainHeight(heightfield, x, z);
       plantationShrubs.push({
         x,

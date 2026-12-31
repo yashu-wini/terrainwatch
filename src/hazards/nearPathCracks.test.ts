@@ -116,13 +116,27 @@ describe('Near-Path Slight Cracks (1–2 m Ahead Along Player Path)', () => {
     expect(result).toHaveLength(0);
   });
 
-  it('places slight asphalt cracks ahead of the vehicle in Road Watch and resets on new run', () => {
-    const wet = stepSim(303, 6.0);
-    const counter = { current: 0 };
+  it('keeps Road Watch asphalt clear during the initial 20 s drive, then places hairline cracks ahead and resets on new run', () => {
     const roadStart = layout.road.waypoints[0];
     const nextWp = layout.road.waypoints[1];
     const yaw = Math.atan2(nextWp.x - roadStart.x, nextWp.z - roadStart.z);
+    const counter = { current: 0 };
 
+    const earlyDrive = stepSim(303, 12.0);
+    const earlyCracks = stepNearPathCracks([], {
+      mode: 'road-watch',
+      observerX: roadStart.x,
+      observerZ: roadStart.z,
+      observerYaw: yaw,
+      simulation: earlyDrive,
+      heightfield,
+      roadSpline,
+      layout,
+      nextCounter: counter,
+    });
+    expect(earlyCracks).toHaveLength(0);
+
+    const wet = stepSim(303, 22.0);
     const roadCracks: readonly NearPathCrackAnchor[] = stepNearPathCracks([], {
       mode: 'road-watch',
       observerX: roadStart.x,

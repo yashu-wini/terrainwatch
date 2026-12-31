@@ -155,6 +155,16 @@ export interface RoadDamageState {
   readonly safeStopRouteMeters: number;
 }
 
+export interface BridgeFailureState {
+  readonly bridgeId: string;
+  readonly status: 'intact' | 'cracking' | 'collapsed';
+  /** True as soon as cracking begins (~2.1 s before collapse) so breaking sound plays first. */
+  readonly breakingAudioActive: boolean;
+  readonly collapseProgress: number;
+  readonly sludgeSurgeIntensity: number;
+  readonly crackingStartedAtSec: number | null;
+}
+
 export interface ActiveLandslideModules {
   readonly terrainFailure: boolean;
   readonly vegetationFailure: boolean;
@@ -178,6 +188,7 @@ export interface LandslideState {
   readonly failureZone: FailureZoneConfig;
   readonly hydrology: Record<StreamChannelId, ChannelHydrologyState>;
   readonly roadDamage: RoadDamageState;
+  readonly bridgeFailure: BridgeFailureState;
   readonly activeModules: ActiveLandslideModules;
   readonly recommendedShelterId: 'area-a' | 'area-b';
   readonly shelterGuidanceSummary: string;

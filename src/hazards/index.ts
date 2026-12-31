@@ -6,6 +6,15 @@ export {
   type EvacuationArrowsModuleProps,
 } from './EvacuationArrowsModule';
 export {
+  buildFallenRoadBranchesData,
+  buildFallenRoadTreesData,
+  buildRoadDamageRenderData,
+  computeBlockedArcEnvelope,
+  evaluateActiveRoadObstacles,
+  findArcAlongSpline,
+  type RoadObstacle2D,
+} from './roadObstacles';
+export {
   stepNearPathCracks,
   type NearPathCrackAnchor,
   type NearPathCrackContext,

@@ -3,6 +3,7 @@ import { DEFAULT_WORLD_LAYOUT } from '../config/worldLayout';
 import { generateEnvironmentPlacements } from '../environment/placementRules';
 import {
   ENTERABLE_HOUSE_ID,
+  KACHHA_TRACKS,
   MONITORING_STATION,
   SETTLEMENT_HOUSES,
   computeHouseFoundation,
@@ -13,6 +14,7 @@ import {
   ROAD_WATCH_CORRIDOR_HALF_WIDTH,
   ROAD_WATCH_MAX_FORWARD_SPEED,
   ROAD_WATCH_MAX_REVERSE_SPEED,
+  SLOPE_WATCH_CROUCH_EYE_HEIGHT,
   SLOPE_WATCH_EYE_HEIGHT,
   buildSlopeWatchEnvironment,
   createInitialRoadWatchState,
@@ -22,6 +24,7 @@ import {
   stepRoadWatchAssisted,
   stepRoadWatchVehicle,
   stepSlopeWatchPlayer,
+  type SlopeWatchState,
 } from './index';
 
 describe('TerrainWatch Playable Experiences & Enterable House (Task 2)', () => {
@@ -76,6 +79,169 @@ describe('TerrainWatch Playable Experiences & Enterable House (Task 2)', () => {
         );
       }
       expect(state.z).toBeGreaterThan(midZ + 2);
+    });
+
+    it('walks smoothly along kachha escape tracks in Slope Watch without floating or obstruction', () => {
+      for (const track of KACHHA_TRACKS) {
+        const start = track.points[0];
+        let player = {
+          x: start.x,
+          y: sampleTerrainHeight(heightfield, start.x, start.z) + SLOPE_WATCH_EYE_HEIGHT,
+          z: start.z,
+          yaw: 0,
+          pitch: 0,
+          insideHouse: false,
+        };
+
+        let waypointsReached = 0;
+        for (let wpIdx = 1; wpIdx < track.points.length; wpIdx++) {
+          const target = track.points[wpIdx];
+          for (let step = 0; step < 240; step++) {
+            const dx = target.x - player.x;
+            const dz = target.z - player.z;
+            if (Math.hypot(dx, dz) < 2.2) {
+              waypointsReached++;
+              break;
+            }
+            const targetYaw = Math.atan2(-dx, -dz);
+            player = stepSlopeWatchPlayer(
+              { ...player, yaw: targetYaw },
+              { forward: 1, strafe: 0, sprint: true },
+              1 / 30,
+              heightfield,
+              slopeEnv,
+              layout,
+            );
+            const groundY = sampleTerrainHeight(heightfield, player.x, player.z);
+            expect(Math.abs(player.y - (groundY + SLOPE_WATCH_EYE_HEIGHT))).toBeLessThan(0.35);
+          }
+        }
+        expect(waypointsReached).toBe(track.points.length - 1);
+      }
+    });
+
+    it('supports jumping, squatting/crouching, and uphill climbing posture states', () => {
+      let s = createInitialSlopeWatchState(heightfield, layout);
+      const baseGround = sampleTerrainHeight(heightfield, s.x, s.z);
+
+      // 1. Jump launches vertically off ground and returns smoothly
+      s = stepSlopeWatchPlayer(
+        s,
+        { forward: 0, strafe: 0, sprint: false, jump: true, crouch: false },
+        1 / 30,
+        heightfield,
+        slopeEnv,
+        layout,
+      );
+      expect(s.isJumping).toBe(true);
+      expect(s.verticalOffset).toBeGreaterThan(0.1);
+      expect(s.y).toBeGreaterThan(baseGround + SLOPE_WATCH_EYE_HEIGHT + 0.1);
+
+      for (let i = 0; i < 35; i++) {
+        s = stepSlopeWatchPlayer(
+          s,
+          { forward: 0, strafe: 0, sprint: false, jump: false, crouch: false },
+          1 / 30,
+          heightfield,
+          slopeEnv,
+          layout,
+        );
+      }
+      expect(s.isGrounded).toBe(true);
+      expect(s.verticalOffset).toBe(0);
+
+      // 2. Squat/crouch lowers eye height toward SLOPE_WATCH_CROUCH_EYE_HEIGHT
+      for (let i = 0; i < 20; i++) {
+        s = stepSlopeWatchPlayer(
+          s,
+          { forward: 1, strafe: 0, sprint: false, jump: false, crouch: true },
+          1 / 30,
+          heightfield,
+          slopeEnv,
+          layout,
+        );
+      }
+      expect(s.isCrouching).toBe(true);
+      const crouchGround = sampleTerrainHeight(heightfield, s.x, s.z);
+      expect(s.y).toBeLessThan(crouchGround + SLOPE_WATCH_CROUCH_EYE_HEIGHT + 0.18);
+
+      // 3. Climbing uphill engages isClimbing and advances stridePhase
+      let climbState = {
+        ...createInitialSlopeWatchState(heightfield, layout),
+        x: -74,
+        y: sampleTerrainHeight(heightfield, -74, 46) + SLOPE_WATCH_EYE_HEIGHT,
+        z: 46,
+        yaw: 0, // facing North uphill (-Z)
+      };
+      climbState = stepSlopeWatchPlayer(
+        climbState,
+        { forward: 1, strafe: 0, sprint: false, jump: false, crouch: false },
+        1 / 30,
+        heightfield,
+        slopeEnv,
+        layout,
+      );
+      expect(climbState.isClimbing).toBe(true);
+      expect(climbState.stridePhase).toBeGreaterThan(0);
+
+      // 4. Trapped ('caught') player cannot move or jump out of landslide debris
+      let caughtState: SlopeWatchState = {
+        ...createInitialSlopeWatchState(heightfield, layout),
+        hazardStatus: 'caught',
+      };
+      const caughtX = caughtState.x;
+      const caughtZ = caughtState.z;
+      for (let i = 0; i < 20; i++) {
+        caughtState = stepSlopeWatchPlayer(
+          caughtState,
+          { forward: 1, strafe: 1, sprint: true, jump: true, crouch: false },
+          1 / 30,
+          heightfield,
+          slopeEnv,
+          layout,
+        );
+      }
+      expect(caughtState.x).toBe(caughtX);
+      expect(caughtState.z).toBe(caughtZ);
+      expect(caughtState.isJumping).toBe(false);
+
+      // 5. Deep mud sludge blocks walking straight through while allowing backing out
+      const mudEvent = {
+        id: 'evt-mud-test',
+        cueId: 'cue-mud-test',
+        type: 'mud-accumulation' as const,
+        category: 'hydrological' as const,
+        title: 'Mud Sludge Pool',
+        location: { x: -40, y: 40, z: -20 },
+        scheduledTimeSec: 5,
+        durationSec: 20,
+        minWetnessThreshold: 0.1,
+        status: 'active' as const,
+        progress: 1.0,
+        intensity: 0.9,
+      };
+      let mudApproacher = {
+        ...createInitialSlopeWatchState(heightfield, layout),
+        x: -40,
+        z: -24.5, // 4.5 m north of mud pool (-40, -20), radius ~3.2 m
+        yaw: Math.PI, // facing South (+Z) toward mud pool
+      };
+      for (let i = 0; i < 45; i++) {
+        mudApproacher = stepSlopeWatchPlayer(
+          mudApproacher,
+          { forward: 1, strafe: 0, sprint: false },
+          1 / 30,
+          heightfield,
+          slopeEnv,
+          layout,
+          undefined,
+          undefined,
+          [mudEvent],
+        );
+      }
+      const distFromMudCenter = Math.hypot(mudApproacher.x - -40, mudApproacher.z - -20);
+      expect(distFromMudCenter).toBeGreaterThanOrEqual(3.15);
+      expect(mudApproacher.z).toBeLessThan(-20);
     });
 
     it('blocks walking through the monitoring hut, exterior houses, and world boundaries', () => {
@@ -379,6 +545,24 @@ describe('TerrainWatch Playable Experiences & Enterable House (Task 2)', () => {
       };
       const resumed = stepRoadWatchAssisted(synced, 25, 1 / 30, heightfield, roadContext);
       expect(resumed.routeDistance).toBeGreaterThan(synced.routeDistance);
+    });
+
+    it('drives smoothly past W10 onto the southwest road extension when extension is enabled', () => {
+      const extContext = createRoadWatchContext(layout, true, heightfield);
+      const baseLength = roadContext.totalLength;
+      expect(extContext.totalLength).toBeGreaterThan(baseLength + 240);
+
+      let v = createInitialRoadWatchState(heightfield, layout, extContext);
+      for (let i = 0; i < 120 * 30; i++) {
+        v = stepRoadWatchAssisted(v, 55, 1 / 30, heightfield, extContext);
+        const groundY = sampleTerrainHeight(heightfield, v.x, v.z);
+        expect(v.y).toBeGreaterThanOrEqual(groundY + 0.05);
+        if (v.routeCompleted) break;
+      }
+
+      expect(v.routeCompleted).toBe(true);
+      const endPt = layout.roadExtension!.waypoints[layout.roadExtension!.waypoints.length - 1];
+      expect(Math.hypot(v.x - endPt.x, v.z - endPt.z)).toBeLessThan(1.5);
     });
   });
 

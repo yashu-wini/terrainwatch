@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import type { MonsoonAudioController } from '../audio/monsoonAudio';
 import { DEFAULT_WORLD_LAYOUT, type WorldLayoutConfig } from '../config/worldLayout';
 import type { EnvironmentPlacements } from '../environment/placementRules';
 import type { ObservationLogger } from '../observation';
@@ -15,14 +16,19 @@ import {
   type SpatialDangerWarning,
 } from '../simulation';
 import { clamp } from '../terrain/mathHelpers';
+import { sampleTerrainHeight } from '../terrain/terrainGrid';
 import type { TerrainHeightfield } from '../terrain/terrainTypes';
+import { SlopeWatchAvatar } from './SlopeWatchAvatar';
 import {
+  SLOPE_WATCH_CROUCH_EYE_HEIGHT,
   SLOPE_WATCH_EYE_HEIGHT,
   buildSlopeWatchEnvironment,
   createInitialSlopeWatchState,
   stepSlopeWatchPlayer,
 } from './slopeWatchPhysics';
 import type { SlopeHazardStatus, SlopeWatchState, TerrainFootState } from './types';
+
+export const SLOPE_WATCH_EVACUATION_TIME_LIMIT_SEC = 45.0;
 
 export interface SlopeWatchTelemetry {
   readonly elevationMeters: number;
@@ -38,6 +44,13 @@ export interface SlopeWatchTelemetry {
   readonly speedMultiplier: number;
   readonly nearestEventDistanceMeters: number;
   readonly rumblePan: number;
+  readonly isCrouching?: boolean;
+  readonly isJumping?: boolean;
+  readonly isClimbing?: boolean;
+  readonly thirdPersonView?: boolean;
+  readonly evacuationFailed?: boolean;
+  readonly evacuationFailureReason?: 'caught' | 'timeout' | null;
+  readonly evacuationTimeRemainingSec?: number | null;
   readonly evacuationArrowDeg?: number;
   readonly evacuationTurnLabel?: string;
   readonly evacuationGuidance?: EvacuationGuidanceResult;
@@ -51,9 +64,12 @@ export interface SlopeWatchControllerProps {
   readonly landslide?: LandslideState;
   readonly rainfall?: RainfallState;
   readonly events?: readonly SimulationEvent[];
+  readonly audioControllerRef?: RefObject<MonsoonAudioController | null>;
+  readonly audioMuted?: boolean;
   readonly observationLogger?: ObservationLogger;
   readonly paused: boolean;
   readonly resetToken: number;
+  readonly viewToggleToken?: number;
   readonly onPositionUpdate?: (x: number, z: number, yaw: number) => void;
   readonly onPauseChange: (paused: boolean) => void;
   readonly onPointerLockChange: (locked: boolean) => void;
@@ -73,9 +89,12 @@ export function SlopeWatchController({
   landslide,
   rainfall,
   events,
+  audioControllerRef,
+  audioMuted = false,
   observationLogger,
   paused,
   resetToken,
+  viewToggleToken = 0,
   onPositionUpdate,
   onPauseChange,
   onPointerLockChange,
@@ -88,9 +107,16 @@ export function SlopeWatchController({
   );
   const stateRef = useRef<SlopeWatchState>(createInitialSlopeWatchState(heightfield, layout));
   const keysRef = useRef<Set<string>>(new Set());
+  const crouchToggleRef = useRef(false);
+  const thirdPersonRef = useRef(true);
+  const [thirdPersonView, setThirdPersonView] = useState(true);
+  const evacFailedReasonRef = useRef<'caught' | 'timeout' | null>(null);
+  const winUnlockedRef = useRef(false);
   const draggingRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const audioMutedRef = useRef(audioMuted);
+  audioMutedRef.current = audioMuted;
   const landslideRef = useRef(landslide);
   landslideRef.current = landslide;
   const rainfallRef = useRef(rainfall);
@@ -101,13 +127,38 @@ export function SlopeWatchController({
   const stepBobClockRef = useRef(0);
   const telemetryAccumRef = useRef(0);
 
+  const positionCameraFromState = (s: SlopeWatchState, tremorX = 0, tremorY = 0, tremorRoll = 0) => {
+    if (!thirdPersonRef.current) {
+      camera.position.set(s.x + tremorX, s.y + tremorY, s.z);
+      camera.rotation.set(s.pitch, s.yaw, tremorRoll, 'YXZ');
+      return;
+    }
+    const fwdX = -Math.sin(s.yaw);
+    const fwdZ = -Math.cos(s.yaw);
+    const rightX = Math.cos(s.yaw);
+    const rightZ = -Math.sin(s.yaw);
+    const distBack = s.insideHouse ? 1.55 : 2.85;
+    const sideOffset = s.insideHouse ? 0.25 : 0.42;
+    const camX = s.x - fwdX * distBack + rightX * sideOffset + tremorX;
+    const camZ = s.z - fwdZ * distBack + rightZ * sideOffset;
+    const groundAtCam = sampleTerrainHeight(heightfield, camX, camZ);
+    const pitchLift = Math.sin(s.pitch) * distBack * 0.65;
+    const eyeClear = s.isCrouching ? 0.35 : 0.48;
+    const desiredCamY = s.y + eyeClear - pitchLift + tremorY;
+    const camY = s.insideHouse ? desiredCamY : Math.max(desiredCamY, groundAtCam + 0.6);
+    camera.position.set(camX, camY, camZ);
+    camera.rotation.set(s.pitch, s.yaw, tremorRoll, 'YXZ');
+  };
+
   useEffect(() => {
     const initial = createInitialSlopeWatchState(heightfield, layout);
     stateRef.current = initial;
+    crouchToggleRef.current = false;
+    evacFailedReasonRef.current = null;
+    winUnlockedRef.current = false;
     onPositionUpdate?.(initial.x, initial.z, initial.yaw);
     camera.rotation.order = 'YXZ';
-    camera.position.set(initial.x, initial.y, initial.z);
-    camera.rotation.set(initial.pitch, initial.yaw, 0, 'YXZ');
+    positionCameraFromState(initial);
     const curLs = landslideRef.current;
     const distFail = curLs
       ? Math.hypot(initial.x - curLs.failureZone.midX, initial.z - curLs.failureZone.midZ)
@@ -129,32 +180,61 @@ export function SlopeWatchController({
       speedMultiplier: 1,
       nearestEventDistanceMeters: 999,
       rumblePan: 0,
+      isCrouching: false,
+      isJumping: false,
+      isClimbing: false,
+      thirdPersonView: thirdPersonRef.current,
+      evacuationFailed: false,
+      evacuationFailureReason: null,
+      evacuationTimeRemainingSec: null,
       evacuationArrowDeg: 0,
       evacuationTurnLabel: 'Go Straight Ahead',
       evacuationGuidance: guidance,
     });
 
     return () => {
+      audioControllerRef?.current?.updateSlopeFootsteps(false, false, false, false, false, true);
       camera.rotation.order = 'XYZ';
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera, heightfield, layout, onTelemetry, resetToken]);
+
+  useEffect(() => {
+    if (viewToggleToken > 0) {
+      thirdPersonRef.current = !thirdPersonRef.current;
+      setThirdPersonView(thirdPersonRef.current);
+    }
+  }, [viewToggleToken]);
 
   useEffect(() => {
     if (paused) {
       keysRef.current.clear();
       draggingRef.current = false;
+      audioControllerRef?.current?.updateSlopeFootsteps(false, false, false, false, false, audioMutedRef.current);
       if (document.pointerLockElement === gl.domElement) {
         document.exitPointerLock?.();
       }
     }
-  }, [gl.domElement, paused]);
+  }, [audioControllerRef, gl.domElement, paused]);
 
   useEffect(() => {
     const dom = gl.domElement;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+      }
       if (e.code === 'KeyP') {
         onPauseChange(!pausedRef.current);
+        return;
+      }
+      if (e.code === 'KeyC' && !e.repeat) {
+        crouchToggleRef.current = !crouchToggleRef.current;
+        return;
+      }
+      if (e.code === 'KeyV' && !e.repeat) {
+        thirdPersonRef.current = !thirdPersonRef.current;
+        setThirdPersonView(thirdPersonRef.current);
         return;
       }
       keysRef.current.add(e.code);
@@ -197,7 +277,7 @@ export function SlopeWatchController({
     const handlePointerLockChange = () => {
       const locked = document.pointerLockElement === dom;
       onPointerLockChange(locked);
-      if (!locked && !pausedRef.current) {
+      if (!locked && !pausedRef.current && evacFailedReasonRef.current === null && !winUnlockedRef.current) {
         onPauseChange(true);
       }
     };
@@ -238,26 +318,41 @@ export function SlopeWatchController({
         (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
         (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
       sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const jump = keys.has('Space');
+      const crouch =
+        crouchToggleRef.current || keys.has('ControlLeft') || keys.has('ControlRight');
       isMoving = forward !== 0 || strafe !== 0;
 
-      stateRef.current = stepSlopeWatchPlayer(
-        s,
-        { forward, strafe, sprint },
-        delta,
-        heightfield,
-        environment,
-        layout,
-        landslideRef.current,
-        rainfallRef.current,
-        eventsRef.current,
-      );
+      const blockedByFailure = evacFailedReasonRef.current !== null;
+      stateRef.current = blockedByFailure
+        ? s
+        : stepSlopeWatchPlayer(
+            s,
+            { forward, strafe, sprint, jump, crouch },
+            delta,
+            heightfield,
+            environment,
+            layout,
+            landslideRef.current,
+            rainfallRef.current,
+            eventsRef.current,
+          );
       tremorClockRef.current += delta;
-      if (isMoving) {
+      if (isMoving && !blockedByFailure) {
         stepBobClockRef.current += delta * (sprint ? 9.5 : 6.8);
       }
 
       const latest = stateRef.current;
       onPositionUpdate?.(latest.x, latest.z, latest.yaw);
+
+      audioControllerRef?.current?.updateSlopeFootsteps(
+        !blockedByFailure && isMoving && Boolean(latest.isGrounded ?? true) && latest.hazardStatus !== 'caught',
+        sprint,
+        Boolean(latest.isCrouching),
+        Boolean(latest.isClimbing),
+        true,
+        audioMutedRef.current,
+      );
 
       const curLs = landslideRef.current;
       const guidance = curLs
@@ -271,11 +366,43 @@ export function SlopeWatchController({
           )
         : undefined;
 
+      const safeNow =
+        guidance?.routeStatus === 'reached-safe-ground' ||
+        latest.hazardStatus === 'sheltered' ||
+        (latest.insideHouse && guidance?.recommendedTarget === 'shelter-in-place');
+
+      if (evacFailedReasonRef.current === null) {
+        if (latest.hazardStatus === 'caught') {
+          evacFailedReasonRef.current = 'caught';
+          if (document.pointerLockElement === gl.domElement) {
+            document.exitPointerLock?.();
+          }
+        } else if (
+          curLs &&
+          curLs.phase !== 'monitoring' &&
+          curLs.phase !== 'pre-failure-escalation' &&
+          curLs.postTriggerSeconds >= SLOPE_WATCH_EVACUATION_TIME_LIMIT_SEC &&
+          !safeNow
+        ) {
+          evacFailedReasonRef.current = 'timeout';
+          if (document.pointerLockElement === gl.domElement) {
+            document.exitPointerLock?.();
+          }
+        } else if (safeNow && !winUnlockedRef.current && curLs && curLs.phase !== 'monitoring') {
+          winUnlockedRef.current = true;
+          if (document.pointerLockElement === gl.domElement) {
+            document.exitPointerLock?.();
+          }
+        }
+      }
+
       observationLogger?.observeSlopeFrame({
         x: latest.x,
-        y: latest.y - SLOPE_WATCH_EYE_HEIGHT,
+        y:
+          latest.y -
+          (latest.isCrouching ? SLOPE_WATCH_CROUCH_EYE_HEIGHT : SLOPE_WATCH_EYE_HEIGHT),
         z: latest.z,
-        isMoving,
+        isMoving: isMoving && !blockedByFailure,
         sprint,
         insideHouse: latest.insideHouse,
         hazardStatus: latest.hazardStatus ?? 'safe',
@@ -292,7 +419,7 @@ export function SlopeWatchController({
     const vib = pausedRef.current ? 0 : (updated.vibrationIntensity ?? 0);
     const footState = updated.terrainFootState ?? 'stable';
     const muddyStepBob =
-      !pausedRef.current && isMoving && footState === 'wet-muddy'
+      !pausedRef.current && isMoving && footState === 'wet-muddy' && Boolean(updated.isGrounded ?? true)
         ? Math.sin(stepBobClockRef.current) * 0.022
         : 0;
     const tremorX = vib > 0.05 ? Math.sin(tremorClockRef.current * 29) * vib * 0.036 : 0;
@@ -300,8 +427,7 @@ export function SlopeWatchController({
       (vib > 0.05 ? Math.cos(tremorClockRef.current * 41) * vib * 0.032 : 0) + muddyStepBob;
     const tremorRoll = vib > 0.05 ? Math.sin(tremorClockRef.current * 21) * vib * 0.015 : 0;
 
-    camera.position.set(updated.x + tremorX, updated.y + tremorY, updated.z);
-    camera.rotation.set(updated.pitch, updated.yaw, tremorRoll, 'YXZ');
+    positionCameraFromState(updated, tremorX, tremorY, tremorRoll);
 
     telemetryAccumRef.current += delta;
     const telemetryInterval =
@@ -347,8 +473,19 @@ export function SlopeWatchController({
             events: eventsRef.current ?? [],
           } as SimulationState)
         : null;
+      const evacActive =
+        Boolean(curLs) &&
+        curLs!.phase !== 'monitoring' &&
+        curLs!.phase !== 'pre-failure-escalation';
+      const remainingTime = evacActive
+        ? Math.max(0, Math.ceil(SLOPE_WATCH_EVACUATION_TIME_LIMIT_SEC - curLs!.postTriggerSeconds))
+        : null;
+      const shelterReached =
+        guidance?.routeStatus === 'reached-safe-ground' || status === 'sheltered';
       onTelemetry?.({
-        elevationMeters: updated.y - SLOPE_WATCH_EYE_HEIGHT,
+        elevationMeters:
+          updated.y -
+          (updated.isCrouching ? SLOPE_WATCH_CROUCH_EYE_HEIGHT : SLOPE_WATCH_EYE_HEIGHT),
         insideHouse: updated.insideHouse,
         hazardStatus: status,
         distanceToFailureZoneMeters: Math.round(distFail),
@@ -357,14 +494,20 @@ export function SlopeWatchController({
         ),
         recommendedShelterId:
           guidance?.recommendedTarget === 'area-b' ? 'area-b' : 'area-a',
-        shelterReached:
-          guidance?.routeStatus === 'reached-safe-ground' || status === 'sheltered',
+        shelterReached,
         caughtByHazard: status === 'caught',
         vibrationIntensity: vib,
         terrainFootState: footState,
         speedMultiplier: updated.speedMultiplier ?? 1,
         nearestEventDistanceMeters: updated.nearestHazardEventDistanceMeters ?? 999,
         rumblePan,
+        isCrouching: Boolean(updated.isCrouching),
+        isJumping: Boolean(updated.isJumping),
+        isClimbing: Boolean(updated.isClimbing),
+        thirdPersonView: thirdPersonRef.current,
+        evacuationFailed: evacFailedReasonRef.current !== null,
+        evacuationFailureReason: evacFailedReasonRef.current,
+        evacuationTimeRemainingSec: remainingTime,
         evacuationArrowDeg: bearing?.arrowRotationDeg,
         evacuationTurnLabel: bearing?.turnLabel,
         evacuationGuidance: guidance,
@@ -373,5 +516,11 @@ export function SlopeWatchController({
     }
   });
 
-  return null;
+  return (
+    <SlopeWatchAvatar
+      stateRef={stateRef}
+      visible={thirdPersonView}
+      paused={paused}
+    />
+  );
 }

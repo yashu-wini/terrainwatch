@@ -145,9 +145,16 @@ export function stepNearPathCracks(
     return prevCracks.length === 0 ? prevCracks : [];
   }
 
-  // Keep calm pre-monsoon ground clear until early wetting/runoff starts (~3.5 s)
+  // After bridge collapse, stop stamping dynamic cracks in the settlement/bridge area
+  if (simulation.landslide.bridgeFailure?.status === 'collapsed' && observerZ >= 120) {
+    return prevCracks;
+  }
+
+  // Road Watch keeps the first 20 s of driving completely clear; Slope Watch starts on wetting (~3.5 s)
   const ready =
-    simulation.rainfall.soilWetnessIndex >= 0.16 || simulation.elapsedSeconds >= 3.5;
+    mode === 'road-watch'
+      ? simulation.elapsedSeconds >= 20.0
+      : simulation.rainfall.soilWetnessIndex >= 0.16 || simulation.elapsedSeconds >= 3.5;
   if (!ready) {
     return prevCracks;
   }
