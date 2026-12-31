@@ -649,3 +649,262 @@ body,
   font-size: 0.67rem;
   color: #9bb0a5;
 }
+
+.app-shell.minimap-active .obs-log-root {
+  left: 206px;
+}
+
+/* GTA-style bottom-left tactical minimap */
+.gta-minimap-root {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.gta-minimap-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px 7px;
+  border-radius: 14px;
+  background: rgba(10, 15, 13, 0.86);
+  border: 2px solid rgba(190, 215, 200, 0.25);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+}
+
+.gta-minimap-frame.danger-pulse {
+  border-color: rgba(235, 82, 72, 0.78);
+  box-shadow: 0 0 18px rgba(229, 57, 53, 0.35), 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.gta-minimap-svg {
+  display: block;
+}
+
+.gta-minimap-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.gta-minimap-legend .legend-danger {
+  color: #ff8a80;
+}
+
+.gta-minimap-legend .legend-safe {
+  color: #69f0ae;
+}
+
+/* GTA-style WASTED overlay */
+.wasted-overlay {
+  background: radial-gradient(circle at center, rgba(90, 10, 10, 0.42) 0%, rgba(10, 4, 6, 0.84) 100%);
+  backdrop-filter: grayscale(88%) contrast(1.15) blur(3px);
+  animation: wastedFadeIn 0.45s ease-out forwards;
+}
+
+.wasted-band {
+  width: 100%;
+  padding: 30px 24px 28px;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 6, 8, 0.3) 0%,
+    rgba(12, 8, 10, 0.9) 22%,
+    rgba(12, 8, 10, 0.9) 78%,
+    rgba(8, 6, 8, 0.3) 100%
+  );
+  border-top: 2px solid rgba(229, 57, 53, 0.55);
+  border-bottom: 2px solid rgba(229, 57, 53, 0.55);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.wasted-title {
+  font-family: Impact, 'Arial Black', 'Segoe UI Black', system-ui, sans-serif;
+  font-size: clamp(3rem, 8vw, 5.2rem);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: #e53935;
+  text-shadow:
+    0 4px 0 #3a0808,
+    0 0 28px rgba(229, 57, 53, 0.65),
+    0 10px 30px rgba(0, 0, 0, 0.85);
+  animation: wastedSlam 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.wasted-sub {
+  margin: 0 0 6px;
+  max-width: 540px;
+  font-size: 0.9rem;
+  color: #ead4d2;
+  line-height: 1.45;
+}
+
+@keyframes wastedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wastedSlam {
+  0% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Interactive Character & Vehicle Action HUD */
+.action-hud {
+  position: absolute;
+  right: 16px;
+  bottom: 58px;
+  z-index: 16;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(12, 18, 16, 0.84);
+  border: 1px solid rgba(220, 236, 228, 0.2);
+  backdrop-filter: blur(6px);
+  min-width: 248px;
+}
+
+.action-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.action-meter-label {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #b5cbc0;
+}
+
+.action-meter-track {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.action-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+
+.stamina-fill {
+  background: linear-gradient(90deg, #34d399, #6ee7b7);
+}
+
+.stamina-fill.low {
+  background: linear-gradient(90deg, #ef4444, #f59e0b);
+}
+
+.nitro-fill {
+  background: linear-gradient(90deg, #06b6d4, #38bdf8);
+}
+
+.nitro-fill.boosting {
+  background: linear-gradient(90deg, #f59e0b, #fb7185);
+}
+
+.action-meter-val {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #e6f0eb;
+  min-width: 44px;
+  text-align: right;
+}
+
+.action-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.action-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: #a9bfb3;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.action-chip.active {
+  color: #eafff3;
+  background: rgba(52, 211, 153, 0.25);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.action-chip.active-burst {
+  color: #fff7ed;
+  background: rgba(249, 115, 22, 0.32);
+  border-color: rgba(251, 146, 60, 0.8);
+}
+
+.action-chip.active-drift {
+  color: #fef08a;
+  background: rgba(234, 179, 8, 0.28);
+  border-color: rgba(250, 204, 21, 0.75);
+}
+
+/* Red glowing screen corners when landslide is active in Road Watch */
+.landslide-corner-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(239, 68, 68, 0.42) 0%, transparent 36%),
+    radial-gradient(circle at 100% 0%, rgba(239, 68, 68, 0.42) 0%, transparent 36%),
+    radial-gradient(circle at 0% 100%, rgba(239, 68, 68, 0.42) 0%, transparent 36%),
+    radial-gradient(circle at 100% 100%, rgba(239, 68, 68, 0.42) 0%, transparent 36%);
+  box-shadow: inset 0 0 70px rgba(220, 38, 38, 0.28);
+  animation: cornerRedPulse 1.4s ease-in-out infinite;
+}
+
+.landslide-corner-glow.intense {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(239, 68, 68, 0.65) 0%, transparent 42%),
+    radial-gradient(circle at 100% 0%, rgba(239, 68, 68, 0.65) 0%, transparent 42%),
+    radial-gradient(circle at 0% 100%, rgba(239, 68, 68, 0.65) 0%, transparent 42%),
+    radial-gradient(circle at 100% 100%, rgba(239, 68, 68, 0.65) 0%, transparent 42%);
+  box-shadow: inset 0 0 110px rgba(220, 38, 38, 0.48);
+  animation: cornerRedPulse 0.75s ease-in-out infinite;
+}
+
+@keyframes cornerRedPulse {
+  0%,
+  100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}

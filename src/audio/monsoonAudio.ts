@@ -54,6 +54,8 @@ export interface MonsoonAudioController {
     muted: boolean,
   ) => void;
   triggerSubtleRumble: (muted: boolean) => void;
+  playWastedSound: (muted: boolean) => void;
+  playCarHorn: (muted: boolean) => void;
   updateListener: (position: SpatialVec3, forward: SpatialVec3, up: SpatialVec3) => void;
   syncDisasterCues: (
     desiredCues: readonly DesiredDisasterSound[],
@@ -518,6 +520,118 @@ export function createMonsoonAudioController(): MonsoonAudioController {
       gain.connect(audioCtx.destination);
       osc.start(now);
       osc.stop(now + 1.0);
+    },
+
+    playWastedSound(muted: boolean) {
+      if (muted) return;
+      const audioCtx = ensureContext();
+      if (!audioCtx) return;
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
+
+      const now = audioCtx.currentTime;
+
+      // 1. Deep GTA-style impact sub-boom
+      const boomOsc = audioCtx.createOscillator();
+      const boomGain = audioCtx.createGain();
+      boomOsc.type = 'sine';
+      boomOsc.frequency.setValueAtTime(118, now);
+      boomOsc.frequency.exponentialRampToValueAtTime(28, now + 0.55);
+      boomGain.gain.setValueAtTime(0.001, now);
+      boomGain.gain.linearRampToValueAtTime(0.45, now + 0.018);
+      boomGain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+      boomOsc.connect(boomGain);
+      boomGain.connect(audioCtx.destination);
+      boomOsc.start(now);
+      boomOsc.stop(now + 1.2);
+
+      // 2. Short low-passed noise transient for the heavy "hit"
+      const bufLen = Math.floor(audioCtx.sampleRate * 0.35);
+      const noiseBuf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.08));
+      }
+      const noiseSrc = audioCtx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      const noiseFilter = audioCtx.createBiquadFilter();
+      noiseFilter.type = 'lowpass';
+      noiseFilter.frequency.setValueAtTime(650, now);
+      noiseFilter.frequency.exponentialRampToValueAtTime(110, now + 0.32);
+      const noiseGain = audioCtx.createGain();
+      noiseGain.gain.setValueAtTime(0.28, now);
+      noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      noiseSrc.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(audioCtx.destination);
+      noiseSrc.start(now);
+
+      // 3. Dramatic slow-down descending minor/tritone chord drone
+      const droneFilter = audioCtx.createBiquadFilter();
+      droneFilter.type = 'lowpass';
+      droneFilter.Q.setValueAtTime(2.2, now);
+      droneFilter.frequency.setValueAtTime(980, now + 0.05);
+      droneFilter.frequency.exponentialRampToValueAtTime(125, now + 2.4);
+
+      const droneMaster = audioCtx.createGain();
+      droneMaster.gain.setValueAtTime(0.001, now);
+      droneMaster.gain.linearRampToValueAtTime(0.22, now + 0.12);
+      droneMaster.gain.setValueAtTime(0.2, now + 0.85);
+      droneMaster.gain.exponentialRampToValueAtTime(0.0008, now + 2.65);
+
+      droneFilter.connect(droneMaster);
+      droneMaster.connect(audioCtx.destination);
+
+      const freqs = [146.83, 174.61, 207.65, 293.66]; // D3, F3, G#3 (diminished/tritone), D4
+      for (let i = 0; i < freqs.length; i++) {
+        const osc = audioCtx.createOscillator();
+        osc.type = i % 2 === 0 ? 'sawtooth' : 'triangle';
+        const startFreq = freqs[i];
+        osc.frequency.setValueAtTime(startFreq, now);
+        // Subtle pitch sag mimicking time-slowdown
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 0.82, now + 2.5);
+        osc.detune.setValueAtTime((i - 1.5) * 9, now);
+
+        const voiceGain = audioCtx.createGain();
+        voiceGain.gain.setValueAtTime(0.25, now);
+        osc.connect(voiceGain);
+        voiceGain.connect(droneFilter);
+        osc.start(now);
+        osc.stop(now + 2.7);
+      }
+    },
+
+    playCarHorn(muted: boolean) {
+      if (muted) return;
+      const audioCtx = ensureContext();
+      if (!audioCtx) return;
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
+
+      const now = audioCtx.currentTime;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1600, now);
+
+      const master = audioCtx.createGain();
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.linearRampToValueAtTime(0.16, now + 0.02);
+      master.gain.setValueAtTime(0.15, now + 0.22);
+      master.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+
+      filter.connect(master);
+      master.connect(audioCtx.destination);
+
+      for (const freq of [405, 508]) {
+        const osc = audioCtx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.connect(filter);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      }
     },
 
     updateListener(position: SpatialVec3, forward: SpatialVec3, up: SpatialVec3) {

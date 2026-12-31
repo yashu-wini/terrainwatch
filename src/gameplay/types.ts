@@ -56,6 +56,12 @@ export interface SlopeWatchState {
   isClimbing?: boolean;
   slopeAngleDeg?: number;
   stridePhase?: number;
+  stamina?: number;
+  isDashing?: boolean;
+  dashTimer?: number;
+  dashCooldown?: number;
+  dashDirX?: number;
+  dashDirZ?: number;
 }
 
 export interface SlopeWatchInput {
@@ -64,6 +70,7 @@ export interface SlopeWatchInput {
   sprint: boolean;
   jump?: boolean; // Space
   crouch?: boolean; // C or Control (squat)
+  dash?: boolean; // F or Right-Click (evade dash)
 }
 
 export interface RoadWatchState {
@@ -91,6 +98,10 @@ export interface RoadWatchState {
   activeKachhaTrackName?: string | null;
   kachhaEscapeActive?: boolean;
   insideHazardZone?: boolean;
+  nitro?: number;
+  isTurbo?: boolean;
+  isDrifting?: boolean;
+  driftAngle?: number;
 }
 
 export interface RoadWatchInput {
@@ -98,5 +109,6 @@ export interface RoadWatchInput {
   brakeReverse: boolean; // S
   steerLeft: boolean; // A
   steerRight: boolean; // D
-  handbrake: boolean; // Space
+  handbrake: boolean; // Space (also drifts when steering at speed)
+  turbo?: boolean; // Shift (nitro boost)
 }

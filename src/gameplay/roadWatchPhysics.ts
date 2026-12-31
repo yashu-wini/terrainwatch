@@ -638,16 +638,33 @@ export function stepRoadWatchVehicle(
   );
   const traction = preSurface.tractionFactor;
   let speed = state.speed;
+  const rawSteer = (input.steerLeft ? 1 : 0) - (input.steerRight ? 1 : 0);
 
-  if (input.handbrake) {
+  let nitro = state.nitro ?? 100;
+  const wantsThrottle = input.throttle || Boolean(input.turbo && !input.brakeReverse);
+  const isTurbo = Boolean(input.turbo && wantsThrottle && !input.handbrake && nitro > 2);
+  if (isTurbo && dt > 0) {
+    nitro = Math.max(0, nitro - 28 * dt);
+  } else if (dt > 0) {
+    nitro = Math.min(100, nitro + 14 * dt);
+  }
+
+  const isDrifting = Boolean(input.handbrake && rawSteer !== 0 && speed > 5.0);
+
+  if (isDrifting) {
+    // Handbrake drift: kick the rear out with gentler speed bleed so player can whip around corners
+    const driftDecel = 9.5 * lerp(0.7, 1, traction);
+    speed = Math.max(3.5, speed - driftDecel * dt);
+  } else if (input.handbrake) {
     const decel = ROAD_WATCH_HANDBRAKE_DECEL * lerp(0.55, 1, traction);
     if (Math.abs(speed) <= decel * dt) {
       speed = 0;
     } else {
       speed -= Math.sign(speed) * decel * dt;
     }
-  } else if (input.throttle && !input.brakeReverse) {
-    speed += ROAD_WATCH_ACCEL * traction * dt;
+  } else if (wantsThrottle && !input.brakeReverse) {
+    const accelMult = isTurbo ? 1.65 : 1.0;
+    speed += ROAD_WATCH_ACCEL * accelMult * traction * dt;
   } else if (input.brakeReverse && !input.throttle) {
     if (speed > 0.3) {
       speed -= ROAD_WATCH_BRAKE_DECEL * lerp(0.52, 1, traction) * dt;
@@ -664,20 +681,32 @@ export function stepRoadWatchVehicle(
     }
   }
 
-  const maxSpeedHere = ROAD_WATCH_MAX_FORWARD_SPEED * lerp(0.62, 1.0, traction);
+  const maxSpeedHere =
+    (isTurbo ? 27.5 : ROAD_WATCH_MAX_FORWARD_SPEED) * lerp(0.62, 1.0, traction);
   speed = clamp(speed, ROAD_WATCH_MAX_REVERSE_SPEED, maxSpeedHere);
 
-  const rawSteer = (input.steerLeft ? 1 : 0) - (input.steerRight ? 1 : 0);
   const steerAngle = lerp(state.steerAngle, rawSteer * 0.42, 1 - Math.exp(-12 * dt));
   const speedRatio = clamp(Math.abs(speed) / 4.0, 0, 1);
   const reverseFactor = speed >= -0.05 ? 1 : -1;
+  const driftTurnMult = isDrifting ? 1.72 : 1.0;
+  const driftAngle = lerp(
+    state.driftAngle ?? 0,
+    isDrifting ? rawSteer * 0.28 : 0,
+    1 - Math.exp(-9 * dt),
+  );
   const mudSlipYaw =
     preSurface.localMudFactor > 0.25 && Math.abs(speed) > 1.5
       ? Math.sin(state.routeDistance * 0.35) * preSurface.localMudFactor * 0.16 * dt
       : 0;
   let yaw = normalizeAngle(
     state.yaw +
-      rawSteer * ROAD_WATCH_STEER_RATE * lerp(0.65, 1.0, traction) * speedRatio * reverseFactor * dt +
+      rawSteer *
+        ROAD_WATCH_STEER_RATE *
+        driftTurnMult *
+        lerp(0.65, 1.0, traction) *
+        speedRatio *
+        reverseFactor *
+        dt +
       mudSlipYaw,
   );
 
@@ -705,8 +734,8 @@ export function stepRoadWatchVehicle(
       const fwdAlign = normalizeAngle(tangentYaw - yaw);
       const revAlign = normalizeAngle(tangentYaw + Math.PI - yaw);
       const bestDiff = Math.abs(fwdAlign) <= Math.abs(revAlign) ? fwdAlign : revAlign;
-      yaw = normalizeAngle(yaw + bestDiff * clamp(dt * 4.5, 0, 0.5));
-      speed *= 0.94;
+      yaw = normalizeAngle(yaw + bestDiff * clamp(dt * 2.6, 0, 0.25));
+      speed *= Math.exp(-1.6 * dt);
       proj = projectOntoPolyline(nextX, nextZ, context.roadSpline);
       kachhaMatch = findBestKachhaCorridor(nextX, nextZ, context);
     } else {
@@ -719,8 +748,8 @@ export function stepRoadWatchVehicle(
       const tangentYaw = getNearestRoadTangentYaw(nextX, nextZ, context.roadSpline);
       const targetAlignYaw = speed >= 0 ? tangentYaw : normalizeAngle(tangentYaw + Math.PI);
       const diff = normalizeAngle(targetAlignYaw - yaw);
-      yaw = normalizeAngle(yaw + diff * clamp(dt * 4.5, 0, 0.5));
-      speed *= 0.94;
+      yaw = normalizeAngle(yaw + diff * clamp(dt * 2.6, 0, 0.25));
+      speed *= Math.exp(-1.6 * dt);
       proj = projectOntoPolyline(nextX, nextZ, context.roadSpline);
       kachhaMatch = findBestKachhaCorridor(nextX, nextZ, context);
     }
@@ -869,13 +898,16 @@ export function stepRoadWatchVehicle(
     onKachhaTrack,
   );
 
+  const smoothFactor = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
+  const rotSmooth = dt > 0 ? 1 - Math.exp(-12 * dt) : 1;
+
   return {
     x: nextX,
-    y: pose.y,
+    y: lerp(state.y, pose.y, smoothFactor),
     z: nextZ,
     yaw,
-    pitch: lerp(state.pitch, pose.pitch, 1 - Math.exp(-12 * dt)),
-    roll: lerp(state.roll, pose.roll, 1 - Math.exp(-12 * dt)),
+    pitch: lerp(state.pitch, pose.pitch, rotSmooth),
+    roll: lerp(state.roll, pose.roll, rotSmooth),
     speed,
     wheelSpinRadians: state.wheelSpinRadians + (speed * dt) / 0.38,
     steerAngle,
@@ -890,6 +922,10 @@ export function stepRoadWatchVehicle(
     activeKachhaTrackId: onKachhaTrack ? kachhaMatch?.route.id ?? null : null,
     activeKachhaTrackName: onKachhaTrack ? kachhaMatch?.route.name ?? null : null,
     insideHazardZone: postSurface.insideBlockedZone,
+    nitro,
+    isTurbo,
+    isDrifting,
+    driftAngle,
   };
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { DebugSimulationPanel } from './app/DebugSimulationPanel';
+import { GtaMinimap } from './app/GtaMinimap';
 import { ObservationLogPanel } from './app/ObservationLogPanel';
 import { createMonsoonAudioController } from './audio/monsoonAudio';
 import { DEFAULT_WORLD_LAYOUT } from './config/worldLayout';
@@ -78,7 +79,7 @@ export function App() {
   const [mode, setMode] = useState<ExperienceMode>('overview');
   const [paused, setPaused] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
-  const [roadDriveMode, setRoadDriveMode] = useState<RoadDriveMode>('assisted');
+  const [roadDriveMode, setRoadDriveMode] = useState<RoadDriveMode>('manual');
   const [assistedSpeedKmh, setAssistedSpeedKmh] = useState<number>(20);
   const [resetToken, setResetToken] = useState(0);
   const [roadCameraResetToken, setRoadCameraResetToken] = useState(0);
@@ -137,6 +138,18 @@ export function App() {
   const audioRef = useRef<ReturnType<typeof createMonsoonAudioController> | null>(null);
   const prevActiveCuesRef = useRef<Set<string>>(new Set());
   const prevLandslidePhaseRef = useRef<LandslidePhase>('monitoring');
+  const prevDeadRef = useRef(false);
+
+  const isDead =
+    (mode === 'slope-watch' && Boolean(slopeTelemetry.evacuationFailed)) ||
+    (mode === 'road-watch' && Boolean(roadTelemetry.roadFailed));
+
+  useEffect(() => {
+    if (isDead && !prevDeadRef.current) {
+      audioRef.current?.playWastedSound(audioMuted);
+    }
+    prevDeadRef.current = isDead;
+  }, [audioMuted, isDead]);
 
   useEffect(() => {
     const audio = createMonsoonAudioController();
@@ -244,11 +257,7 @@ export function App() {
   const handleResume = useCallback(() => {
     audioRef.current?.unlock();
     setPaused(false);
-    if (mode === 'slope-watch') {
-      const canvas = shellRef.current?.querySelector('canvas');
-      canvas?.requestPointerLock?.();
-    }
-  }, [mode]);
+  }, []);
 
   const handleResetPlayer = useCallback(() => {
     observationLogger.notifyPlayerPositionReset();
@@ -286,7 +295,7 @@ export function App() {
   if (mode === 'slope-watch') {
     modeTitle = 'Slope Watch — Climber Exploration';
     modeControls =
-      'Click view to look · WASD move · Shift brisk climb · Space jump · C/Ctrl squat · V 1st/3rd view · Esc pause';
+      'Move mouse to turn · WASD move · Shift sprint · F / Right-Click dash · Space jump · C squat · V view · Esc pause';
   } else if (mode === 'road-watch') {
     modeTitle =
       roadDriveMode === 'assisted'
@@ -294,12 +303,28 @@ export function App() {
         : 'Road Watch — Manual Driving';
     modeControls =
       roadDriveMode === 'assisted'
-        ? 'Auto-following highway · E take Kachha escape · M switch to Manual · C reset cam · Esc pause'
-        : 'W accelerate · S reverse · A/D steer onto Kachha roads · E auto Kachha escape · M Assisted · C cam';
+        ? 'Auto-following highway · E Kachha escape · M Manual · H horn · L lights · C reset cam · Esc pause'
+        : 'W/S drive · A/D steer · Shift nitro · Space+A/D drift · E Kachha · H horn · L lights · M Assisted';
   }
 
+  const minimapPlayerX =
+    mode === 'road-watch'
+      ? (roadTelemetry.vehicleX ?? layout.spawns.roadWatch.x)
+      : (slopeTelemetry.playerX ?? layout.spawns.slopeWatch.x);
+  const minimapPlayerZ =
+    mode === 'road-watch'
+      ? (roadTelemetry.vehicleZ ?? layout.spawns.roadWatch.z)
+      : (slopeTelemetry.playerZ ?? layout.spawns.slopeWatch.z);
+  const minimapHeadingRad =
+    mode === 'road-watch'
+      ? Math.atan2(
+          Math.sin(roadTelemetry.vehicleYaw ?? 0),
+          -Math.cos(roadTelemetry.vehicleYaw ?? 0),
+        )
+      : -(slopeTelemetry.playerYaw ?? -0.88);
+
   return (
-    <main ref={shellRef} className="app-shell">
+    <main ref={shellRef} className={`app-shell ${mode !== 'overview' ? 'minimap-active' : ''}`}>
       {/* Top-left HUD: mode, controls, shared simulation clock & rainfall summary */}
       <header className="viewport-overlay">
         <h1>TerrainWatch</h1>
@@ -336,7 +361,7 @@ export function App() {
                       ? 'Inside House #2'
                       : pointerLocked
                         ? 'Mouse locked'
-                        : 'Click viewport to lock mouse'}
+                        : 'Move mouse to turn'}
             </p>
             {slopeTelemetry.spatialDangerWarning?.active && !slopeTelemetry.caughtByHazard && (
               <div
@@ -561,6 +586,80 @@ export function App() {
         </button>
       </nav>
 
+      {/* GTA-style bottom-left tactical minimap showing danger sign and safe zones */}
+      <GtaMinimap
+        layout={layout}
+        simulation={simulation}
+        mode={mode}
+        playerX={minimapPlayerX}
+        playerZ={minimapPlayerZ}
+        headingRad={minimapHeadingRad}
+        recommendedShelterId={slopeTelemetry.recommendedShelterId}
+        shelterInPlace={slopeTelemetry.evacuationGuidance?.recommendedTarget === 'shelter-in-place'}
+        dangerActive={Boolean(
+          slopeTelemetry.spatialDangerWarning?.active || roadTelemetry.spatialDangerWarning?.active,
+        )}
+      />
+
+      {/* Interactive Character & Vehicle Action HUD (Stamina/Dash & Nitro/Drift/Horn/Lights) */}
+      {mode === 'slope-watch' && !paused && !slopeTelemetry.evacuationFailed && (
+        <aside className="action-hud" aria-label="Character abilities and stamina">
+          <div className="action-meter-row">
+            <span className="action-meter-label">STAMINA</span>
+            <div className="action-meter-track">
+              <div
+                className={`action-meter-fill stamina-fill ${
+                  (slopeTelemetry.stamina ?? 100) < 25 ? 'low' : ''
+                }`}
+                style={{ width: `${slopeTelemetry.stamina ?? 100}%` }}
+              />
+            </div>
+            <span className="action-meter-val">{slopeTelemetry.stamina ?? 100}%</span>
+          </div>
+          <div className="action-chips">
+            <span className={`action-chip ${slopeTelemetry.isSprinting ? 'active' : ''}`}>
+              Shift Sprint
+            </span>
+            <span className={`action-chip ${slopeTelemetry.isDashing ? 'active-burst' : ''}`}>
+              F / R-Click Dash
+            </span>
+            <span className={`action-chip ${slopeTelemetry.isJumping ? 'active' : ''}`}>
+              Space Jump
+            </span>
+            <span className={`action-chip ${slopeTelemetry.isCrouching ? 'active' : ''}`}>
+              C Squat
+            </span>
+          </div>
+        </aside>
+      )}
+
+      {mode === 'road-watch' && !paused && !roadTelemetry.roadFailed && (
+        <aside className="action-hud" aria-label="Vehicle controls and nitro">
+          <div className="action-meter-row">
+            <span className="action-meter-label">NITRO</span>
+            <div className="action-meter-track">
+              <div
+                className={`action-meter-fill nitro-fill ${roadTelemetry.isTurbo ? 'boosting' : ''}`}
+                style={{ width: `${roadTelemetry.nitro ?? 100}%` }}
+              />
+            </div>
+            <span className="action-meter-val">{roadTelemetry.speedKmh} km/h</span>
+          </div>
+          <div className="action-chips">
+            <span className={`action-chip ${roadTelemetry.isTurbo ? 'active-burst' : ''}`}>
+              Shift Nitro
+            </span>
+            <span className={`action-chip ${roadTelemetry.isDrifting ? 'active-drift' : ''}`}>
+              Space+A/D Drift
+            </span>
+            <span className="action-chip">H Horn</span>
+            <span className={`action-chip ${roadTelemetry.highBeams ? 'active' : ''}`}>
+              L Lights
+            </span>
+          </div>
+        </aside>
+      )}
+
       {/* Collapsible read-only observation log panel */}
       <ObservationLogPanel
         logger={observationLogger}
@@ -583,6 +682,24 @@ export function App() {
 
       {/* Subtle center reticle during active Slope Watch */}
       {mode === 'slope-watch' && !paused && <div className="crosshair" aria-hidden="true" />}
+
+      {/* Red glowing screen corners during active landslide in Road Watch */}
+      {mode === 'road-watch' &&
+        !paused &&
+        simulation.landslide.phase !== 'monitoring' &&
+        !roadTelemetry.roadFailed &&
+        !roadTelemetry.altRouteSucceeded && (
+          <div
+            className={`landslide-corner-glow ${
+              roadTelemetry.spatialDangerWarning?.active ||
+              roadTelemetry.blockedAhead ||
+              (roadTelemetry.bridgeAlertState && roadTelemetry.bridgeAlertState !== 'none')
+                ? 'intense'
+                : ''
+            }`}
+            aria-hidden="true"
+          />
+        )}
 
       {/* Live Evacuation Compass Arrow & Actionable Alert Pill */}
       {mode === 'slope-watch' && !paused && simulation.landslide.phase !== 'monitoring' && (
@@ -747,16 +864,15 @@ export function App() {
           </section>
         )}
 
-      {/* Game-over failure banner when trapped in landslide or timed out reaching safety */}
+      {/* GTA-style WASTED failure overlay when trapped in landslide or timed out reaching safety */}
       {mode === 'slope-watch' && slopeTelemetry.evacuationFailed && (
-        <section className="game-over-overlay" role="alertdialog" aria-label="Evacuation Failed">
-          <div className="game-over-banner">
-            <span className="game-over-tag">Evacuation Failed</span>
-            <h2>COULDN&apos;T REACH SAFETY</h2>
-            <p>
+        <section className="game-over-overlay wasted-overlay" role="alertdialog" aria-label="Wasted">
+          <div className="wasted-band">
+            <div className="wasted-title">WASTED</div>
+            <p className="wasted-sub">
               {slopeTelemetry.evacuationFailureReason === 'caught'
-                ? 'You were caught inside active landslide debris flow. Always evacuate laterally out of unstable slopes and drainage gullies as soon as cracks and tree tilting begin.'
-                : 'The designated 45-second evacuation window expired before you reached a validated safe zone (Area A / Area B) or indoor shelter. Follow the green escape arrows and kachha tracks early.'}
+                ? 'Caught inside active landslide debris flow. Evacuate laterally as soon as cracks and tree tilting begin.'
+                : 'The 45-second evacuation window expired before you reached a validated safe zone (Area A / Area B) or House #2.'}
             </p>
             <div className="game-over-actions">
               <button
@@ -824,14 +940,13 @@ export function App() {
 
       {/* Road Watch failure banner when jeep is struck/trapped or stalled at blocked highway */}
       {mode === 'road-watch' && roadTelemetry.roadFailed && (
-        <section className="game-over-overlay" role="alertdialog" aria-label="Vehicle Stranded">
-          <div className="game-over-banner">
-            <span className="game-over-tag">Vehicle Stranded</span>
-            <h2>YOU DIDN&apos;T MAKE IT</h2>
-            <p>
+        <section className="game-over-overlay wasted-overlay" role="alertdialog" aria-label="Wasted">
+          <div className="wasted-band">
+            <div className="wasted-title">WASTED</div>
+            <p className="wasted-sub">
               {roadTelemetry.roadFailureReason === 'struck'
-                ? 'Your vehicle was struck or trapped inside active landslide debris / collapsed bridge wreckage. Divert early onto a Kachha Escape track before entering unstable roadcut corridors.'
-                : 'The 40-second escape window expired while stalled at the blocked highway without diverting onto an alternate route. Press E for Kachha Escape or switch to Manual (M) to detour early.'}
+                ? 'Your vehicle was struck or trapped inside active landslide debris / collapsed bridge wreckage. Divert early onto a Kachha Escape track.'
+                : 'The 40-second escape window expired while stalled at the blocked highway. Press E for Kachha Escape or steer Manual (M) to detour early.'}
             </p>
             <div className="game-over-actions">
               <button

@@ -214,6 +214,12 @@ export function createInitialSlopeWatchState(
     isClimbing: false,
     slopeAngleDeg: sampleTerrainSlopeDegrees(heightfield, spawn.x, spawn.z),
     stridePhase: 0,
+    stamina: 100,
+    isDashing: false,
+    dashTimer: 0,
+    dashCooldown: 0,
+    dashDirX: 0,
+    dashDirZ: 0,
   };
 }
 
@@ -561,6 +567,35 @@ export function stepSlopeWatchPlayer(
   let isGrounded = state.isGrounded ?? verticalOffset <= 0.01;
   const isCrouching = Boolean(input.crouch) && !alreadyCaught;
 
+  let stamina = state.stamina ?? 100;
+  let dashTimer = Math.max(0, (state.dashTimer ?? 0) - dt);
+  let dashCooldown = Math.max(0, (state.dashCooldown ?? 0) - dt);
+  let dashDirX = state.dashDirX ?? 0;
+  let dashDirZ = state.dashDirZ ?? 0;
+
+  if (!alreadyCaught && input.dash && dashCooldown <= 0 && dashTimer <= 0 && stamina >= 22 && dt > 0) {
+    stamina = Math.max(0, stamina - 22);
+    dashTimer = 0.26;
+    dashCooldown = 0.85;
+    if (moveMag > 1e-4) {
+      dashDirX = moveX / moveMag;
+      dashDirZ = moveZ / moveMag;
+    } else {
+      dashDirX = fwdX;
+      dashDirZ = fwdZ;
+    }
+  }
+
+  const isDashing = dashTimer > 0 && !alreadyCaught;
+  const canSprint = input.sprint && !isCrouching && stamina > 1;
+  if (isDashing) {
+    // Stamina already deducted on dash trigger
+  } else if (canSprint && moveMag > 1e-4 && dt > 0 && !alreadyCaught) {
+    stamina = Math.max(0, stamina - 16 * dt);
+  } else if (dt > 0) {
+    stamina = Math.min(100, stamina + 20 * dt);
+  }
+
   if (!alreadyCaught && input.jump && isGrounded && !isCrouching && dt > 0) {
     verticalVelocity = SLOPE_WATCH_JUMP_VELOCITY;
     isGrounded = false;
@@ -570,12 +605,18 @@ export function stepSlopeWatchPlayer(
   let nextZ = state.z;
   const prevGroundY = state.groundY ?? sampleTerrainHeight(heightfield, state.x, state.z);
 
-  if (!alreadyCaught && moveMag > 1e-4 && dt > 0) {
-    const baseSpeed = input.sprint ? SLOPE_WATCH_SPRINT_SPEED : SLOPE_WATCH_WALK_SPEED;
-    const crouchMult = isCrouching ? SLOPE_WATCH_CROUCH_SPEED_MULT : 1;
+  if (!alreadyCaught && (moveMag > 1e-4 || isDashing) && dt > 0) {
+    const baseSpeed = isDashing
+      ? 14.5
+      : canSprint
+        ? SLOPE_WATCH_SPRINT_SPEED
+        : SLOPE_WATCH_WALK_SPEED;
+    const crouchMult = isCrouching && !isDashing ? SLOPE_WATCH_CROUCH_SPEED_MULT : 1;
     const speed = baseSpeed * terrainFeedback.speedMultiplier * crouchMult;
-    const stepX = (moveX / moveMag) * speed * dt;
-    const stepZ = (moveZ / moveMag) * speed * dt;
+    const dirX = isDashing ? dashDirX : moveX / moveMag;
+    const dirZ = isDashing ? dashDirZ : moveZ / moveMag;
+    const stepX = dirX * speed * dt;
+    const stepZ = dirZ * speed * dt;
 
     const candX = clamp(state.x + stepX, minX, maxX);
     const candZ = clamp(state.z + stepZ, minZ, maxZ);
@@ -784,5 +825,11 @@ export function stepSlopeWatchPlayer(
     isClimbing,
     slopeAngleDeg,
     stridePhase,
+    stamina,
+    isDashing,
+    dashTimer,
+    dashCooldown,
+    dashDirX,
+    dashDirZ,
   };
 }

@@ -295,7 +295,7 @@ export function TerrainScene({
         mode={mode}
         paused={paused}
         landslide={displaySimulation.landslide}
-        observerPoseRef={slopeObserverPosRef}
+        observerPoseRef={mode === 'road-watch' ? roadObserverPoseRef : slopeObserverPosRef}
         heightfield={heightfield}
         layout={layout}
       />
@@ -366,6 +366,8 @@ export function TerrainScene({
           seed={displaySimulation.seed}
           getLiveLandslide={() => liveObservedSimRef.current.landslide}
           getLiveEvents={() => liveObservedSimRef.current.events}
+          audioControllerRef={audioControllerRef}
+          audioMuted={audioMuted}
           observationLogger={observationLogger}
           paused={paused}
           driveMode={roadDriveMode}

@@ -31,6 +31,9 @@ import type { SlopeHazardStatus, SlopeWatchState, TerrainFootState } from './typ
 export const SLOPE_WATCH_EVACUATION_TIME_LIMIT_SEC = 45.0;
 
 export interface SlopeWatchTelemetry {
+  readonly playerX?: number;
+  readonly playerZ?: number;
+  readonly playerYaw?: number;
   readonly elevationMeters: number;
   readonly insideHouse: boolean;
   readonly hazardStatus: SlopeHazardStatus;
@@ -47,6 +50,9 @@ export interface SlopeWatchTelemetry {
   readonly isCrouching?: boolean;
   readonly isJumping?: boolean;
   readonly isClimbing?: boolean;
+  readonly isDashing?: boolean;
+  readonly isSprinting?: boolean;
+  readonly stamina?: number;
   readonly thirdPersonView?: boolean;
   readonly evacuationFailed?: boolean;
   readonly evacuationFailureReason?: 'caught' | 'timeout' | null;
@@ -108,11 +114,15 @@ export function SlopeWatchController({
   const stateRef = useRef<SlopeWatchState>(createInitialSlopeWatchState(heightfield, layout));
   const keysRef = useRef<Set<string>>(new Set());
   const crouchToggleRef = useRef(false);
+  const dashQueuedRef = useRef(false);
   const thirdPersonRef = useRef(true);
   const [thirdPersonView, setThirdPersonView] = useState(true);
   const evacFailedReasonRef = useRef<'caught' | 'timeout' | null>(null);
   const winUnlockedRef = useRef(false);
   const draggingRef = useRef(false);
+  const lastClientPosRef = useRef<{ x: number; y: number } | null>(null);
+  const cursorNormXRef = useRef(0);
+  const wasLockedRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const audioMutedRef = useRef(audioMuted);
@@ -167,6 +177,9 @@ export function SlopeWatchController({
       ? evaluateEvacuationGuidance(initial.x, initial.z, initial.insideHouse, heightfield, curLs, layout)
       : undefined;
     onTelemetry?.({
+      playerX: initial.x,
+      playerZ: initial.z,
+      playerYaw: initial.yaw,
       elevationMeters: initial.y - SLOPE_WATCH_EYE_HEIGHT,
       insideHouse: initial.insideHouse,
       hazardStatus: 'safe',
@@ -237,6 +250,10 @@ export function SlopeWatchController({
         setThirdPersonView(thirdPersonRef.current);
         return;
       }
+      if (e.code === 'KeyF' && !e.repeat) {
+        dashQueuedRef.current = true;
+        return;
+      }
       keysRef.current.add(e.code);
     };
 
@@ -247,15 +264,27 @@ export function SlopeWatchController({
     const handleBlur = () => {
       keysRef.current.clear();
       draggingRef.current = false;
+      lastClientPosRef.current = null;
+      cursorNormXRef.current = 0;
+    };
+
+    const handleMouseLeave = () => {
+      lastClientPosRef.current = null;
+      cursorNormXRef.current = 0;
     };
 
     const handleMouseDown = (e: MouseEvent) => {
       if (pausedRef.current) return;
       if (e.button === 0) {
         draggingRef.current = true;
-        if (document.pointerLockElement !== dom) {
-          dom.requestPointerLock?.();
-        }
+      } else if (e.button === 2) {
+        dashQueuedRef.current = true;
+      }
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (!pausedRef.current) {
+        e.preventDefault();
       }
     };
 
@@ -266,18 +295,48 @@ export function SlopeWatchController({
     const handleMouseMove = (e: MouseEvent) => {
       if (pausedRef.current) return;
       const locked = document.pointerLockElement === dom;
-      if (!locked && !draggingRef.current) return;
-
-      const sensitivity = 0.0022;
       const s = stateRef.current;
-      s.yaw -= e.movementX * sensitivity;
-      s.pitch = clamp(s.pitch - e.movementY * sensitivity, -1.35, 1.35);
+
+      if (locked) {
+        const sensitivity = 0.0022;
+        s.yaw -= e.movementX * sensitivity;
+        s.pitch = clamp(s.pitch - e.movementY * sensitivity, -1.35, 1.35);
+        cursorNormXRef.current = 0;
+        return;
+      }
+
+      // Direct cursor-follow turning: moving the cursor immediately turns the character
+      // toward that side without requiring pointer lock or holding a mouse button.
+      const prev = lastClientPosRef.current;
+      lastClientPosRef.current = { x: e.clientX, y: e.clientY };
+
+      const rect = dom.getBoundingClientRect();
+      if (rect.width > 0) {
+        const normX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        cursorNormXRef.current = clamp(normX, -1, 1);
+      }
+
+      if (prev) {
+        const dx = clamp(e.clientX - prev.x, -80, 80);
+        const dy = clamp(e.clientY - prev.y, -80, 80);
+        const sensitivity = 0.0034;
+        s.yaw -= dx * sensitivity;
+        s.pitch = clamp(s.pitch - dy * sensitivity, -1.35, 1.35);
+      }
     };
 
     const handlePointerLockChange = () => {
       const locked = document.pointerLockElement === dom;
+      const wasLocked = wasLockedRef.current;
+      wasLockedRef.current = locked;
       onPointerLockChange(locked);
-      if (!locked && !pausedRef.current && evacFailedReasonRef.current === null && !winUnlockedRef.current) {
+      if (
+        wasLocked &&
+        !locked &&
+        !pausedRef.current &&
+        evacFailedReasonRef.current === null &&
+        !winUnlockedRef.current
+      ) {
         onPauseChange(true);
       }
     };
@@ -285,7 +344,9 @@ export function SlopeWatchController({
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('blur', handleBlur);
+    dom.addEventListener('mouseleave', handleMouseLeave);
     dom.addEventListener('mousedown', handleMouseDown);
+    dom.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('mouseup', handleMouseUp);
     window.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('pointerlockchange', handlePointerLockChange);
@@ -294,7 +355,9 @@ export function SlopeWatchController({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
+      dom.removeEventListener('mouseleave', handleMouseLeave);
       dom.removeEventListener('mousedown', handleMouseDown);
+      dom.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('mouseup', handleMouseUp);
       window.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('pointerlockchange', handlePointerLockChange);
@@ -321,14 +384,26 @@ export function SlopeWatchController({
       const jump = keys.has('Space');
       const crouch =
         crouchToggleRef.current || keys.has('ControlLeft') || keys.has('ControlRight');
+      const dash = dashQueuedRef.current;
+      dashQueuedRef.current = false;
       isMoving = forward !== 0 || strafe !== 0;
 
       const blockedByFailure = evacFailedReasonRef.current !== null;
+      if (
+        !blockedByFailure &&
+        document.pointerLockElement !== gl.domElement &&
+        Math.abs(cursorNormXRef.current) > 0.78
+      ) {
+        const edgeStrength = (Math.abs(cursorNormXRef.current) - 0.78) / 0.22;
+        const turnSign = Math.sign(cursorNormXRef.current);
+        s.yaw -= turnSign * edgeStrength * 1.9 * Math.min(delta, 0.05);
+      }
+
       stateRef.current = blockedByFailure
         ? s
         : stepSlopeWatchPlayer(
             s,
-            { forward, strafe, sprint, jump, crouch },
+            { forward, strafe, sprint, jump, crouch, dash },
             delta,
             heightfield,
             environment,
@@ -483,6 +558,9 @@ export function SlopeWatchController({
       const shelterReached =
         guidance?.routeStatus === 'reached-safe-ground' || status === 'sheltered';
       onTelemetry?.({
+        playerX: updated.x,
+        playerZ: updated.z,
+        playerYaw: updated.yaw,
         elevationMeters:
           updated.y -
           (updated.isCrouching ? SLOPE_WATCH_CROUCH_EYE_HEIGHT : SLOPE_WATCH_EYE_HEIGHT),
@@ -504,6 +582,9 @@ export function SlopeWatchController({
         isCrouching: Boolean(updated.isCrouching),
         isJumping: Boolean(updated.isJumping),
         isClimbing: Boolean(updated.isClimbing),
+        isDashing: Boolean(updated.isDashing),
+        isSprinting: sprint && isMoving && !Boolean(updated.isCrouching),
+        stamina: Math.round(updated.stamina ?? 100),
         thirdPersonView: thirdPersonRef.current,
         evacuationFailed: evacFailedReasonRef.current !== null,
         evacuationFailureReason: evacFailedReasonRef.current,

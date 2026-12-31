@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import type { MonsoonAudioController } from '../audio/monsoonAudio';
 import { DEFAULT_WORLD_LAYOUT, type WorldLayoutConfig } from '../config/worldLayout';
 import type { ObservationLogger } from '../observation';
 import {
@@ -31,6 +32,9 @@ import type {
 } from './types';
 
 export interface RoadWatchTelemetry {
+  readonly vehicleX?: number;
+  readonly vehicleZ?: number;
+  readonly vehicleYaw?: number;
   readonly speedKmh: number;
   readonly elevationMeters: number;
   readonly routeProgressPercent: number;
@@ -50,6 +54,10 @@ export interface RoadWatchTelemetry {
   readonly altRouteSucceeded?: boolean;
   readonly succeededRouteName?: string | null;
   readonly escapeTimeRemainingSec?: number | null;
+  readonly nitro?: number;
+  readonly isTurbo?: boolean;
+  readonly isDrifting?: boolean;
+  readonly highBeams?: boolean;
 }
 
 export interface RoadWatchControllerProps {
@@ -60,6 +68,8 @@ export interface RoadWatchControllerProps {
   readonly seed?: number;
   readonly getLiveLandslide?: () => LandslideState;
   readonly getLiveEvents?: () => readonly SimulationEvent[];
+  readonly audioControllerRef?: RefObject<MonsoonAudioController | null>;
+  readonly audioMuted?: boolean;
   readonly observationLogger?: ObservationLogger;
   readonly paused: boolean;
   readonly driveMode: RoadDriveMode;
@@ -86,6 +96,8 @@ export function RoadWatchController({
   seed = 1042,
   getLiveLandslide,
   getLiveEvents,
+  audioControllerRef,
+  audioMuted = false,
   observationLogger,
   paused,
   driveMode,
@@ -122,9 +134,14 @@ export function RoadWatchController({
   eventsRef.current = events;
   const seedRef = useRef(seed);
   seedRef.current = seed;
+  const audioMutedRef = useRef(audioMuted);
+  audioMutedRef.current = audioMuted;
   const vibClockRef = useRef(0);
 
   const [brakingLights, setBrakingLights] = useState(false);
+  const [highBeams, setHighBeams] = useState(false);
+  const highBeamsRef = useRef(false);
+  highBeamsRef.current = highBeams;
 
   const vehicleGroupRef = useRef<THREE.Group>(null);
   const frontLeftWheelRef = useRef<THREE.Group>(null);
@@ -217,7 +234,13 @@ export function RoadWatchController({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
+      if (
+        e.code === 'Space' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
         e.preventDefault();
       }
       if (e.code === 'Escape' || e.code === 'KeyP') {
@@ -237,6 +260,14 @@ export function RoadWatchController({
         snapCameraBehindVehicle(stateRef.current);
         return;
       }
+      if (e.code === 'KeyH' && !e.repeat) {
+        audioControllerRef?.current?.playCarHorn(audioMutedRef.current);
+        return;
+      }
+      if (e.code === 'KeyL' && !e.repeat) {
+        setHighBeams((b) => !b);
+        return;
+      }
       if (
         e.code === 'KeyW' ||
         e.code === 'KeyA' ||
@@ -247,8 +278,13 @@ export function RoadWatchController({
         e.code === 'ArrowLeft' ||
         e.code === 'ArrowRight'
       ) {
-        if (driveModeRef.current === 'manual') {
-          kachhaEscapeRef.current = false;
+        kachhaEscapeRef.current = false;
+        if (driveModeRef.current === 'assisted') {
+          driveModeRef.current = 'manual';
+          onDriveModeChange('manual');
+        }
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
         }
       }
       keysRef.current.add(e.code);
@@ -317,6 +353,7 @@ export function RoadWatchController({
             steerLeft: keys.has('KeyA') || keys.has('ArrowLeft'),
             steerRight: keys.has('KeyD') || keys.has('ArrowRight'),
             handbrake: keys.has('Space'),
+            turbo: keys.has('ShiftLeft') || keys.has('ShiftRight'),
           };
           stateRef.current = stepRoadWatchVehicle(
             stateRef.current,
@@ -372,7 +409,14 @@ export function RoadWatchController({
 
     if (vehicleGroupRef.current) {
       vehicleGroupRef.current.position.set(s.x, s.y + bounceY, s.z);
-      vehicleGroupRef.current.rotation.set(s.pitch, s.yaw, s.roll + bounceRoll, 'YXZ');
+      const driftRoll = (s.driftAngle ?? 0) * 0.24;
+      const turboPitch = s.isTurbo ? -0.025 : 0;
+      vehicleGroupRef.current.rotation.set(
+        s.pitch + turboPitch,
+        s.yaw + (s.driftAngle ?? 0),
+        s.roll + bounceRoll + driftRoll,
+        'YXZ',
+      );
     }
 
     if (frontLeftWheelRef.current) frontLeftWheelRef.current.rotation.y = s.steerAngle;
@@ -382,19 +426,26 @@ export function RoadWatchController({
     if (rearLeftWheelRef.current) rearLeftWheelRef.current.rotation.x = s.wheelSpinRadians;
     if (rearRightWheelRef.current) rearRightWheelRef.current.rotation.x = s.wheelSpinRadians;
 
+    const dt = Math.min(delta, 0.05);
     const fwdX = Math.sin(s.yaw);
     const fwdZ = Math.cos(s.yaw);
-    const desiredCamX = s.x - fwdX * 10.5;
-    const desiredCamZ = s.z - fwdZ * 10.5;
+    const camDist = s.isTurbo ? 11.4 : 10.5;
+    const desiredCamX = s.x - fwdX * camDist;
+    const desiredCamZ = s.z - fwdZ * camDist;
     const camGroundY = sampleTerrainHeight(heightfield, desiredCamX, desiredCamZ);
-    const desiredCamY = Math.max(s.y + 4.3, camGroundY + 2.4);
+    const desiredCamY = Math.max(s.y + 4.3, camGroundY + 2.2);
 
-    const smooth = 1 - Math.exp(-7.5 * Math.min(delta, 0.05));
-    camPosRef.current.lerp(new THREE.Vector3(desiredCamX, desiredCamY, desiredCamZ), smooth);
-    camTargetRef.current.lerp(
-      new THREE.Vector3(s.x + fwdX * 5.2, s.y + 1.45, s.z + fwdZ * 5.2),
-      smooth,
-    );
+    const smoothXZ = 1 - Math.exp(-14 * dt);
+    const smoothY = 1 - Math.exp(-7.5 * dt);
+    const smoothTarget = 1 - Math.exp(-18 * dt);
+
+    camPosRef.current.x = THREE.MathUtils.lerp(camPosRef.current.x, desiredCamX, smoothXZ);
+    camPosRef.current.z = THREE.MathUtils.lerp(camPosRef.current.z, desiredCamZ, smoothXZ);
+    camPosRef.current.y = THREE.MathUtils.lerp(camPosRef.current.y, desiredCamY, smoothY);
+
+    camTargetRef.current.x = THREE.MathUtils.lerp(camTargetRef.current.x, s.x + fwdX * 5.2, smoothTarget);
+    camTargetRef.current.y = THREE.MathUtils.lerp(camTargetRef.current.y, s.y + 1.45, smoothTarget);
+    camTargetRef.current.z = THREE.MathUtils.lerp(camTargetRef.current.z, s.z + fwdZ * 5.2, smoothTarget);
 
     camera.position.copy(camPosRef.current);
     camera.lookAt(camTargetRef.current);
@@ -430,6 +481,9 @@ export function RoadWatchController({
 
       const outcome = outcomeRef.current;
       onTelemetry?.({
+        vehicleX: s.x,
+        vehicleZ: s.z,
+        vehicleYaw: s.yaw,
         speedKmh: Math.round(Math.abs(s.speed) * 3.6),
         elevationMeters: s.y,
         routeProgressPercent: pct,
@@ -448,6 +502,10 @@ export function RoadWatchController({
         roadFailureReason: outcome.failureReason,
         altRouteSucceeded: outcome.succeeded,
         succeededRouteName: outcome.succeededRouteName,
+        nitro: Math.round(s.nitro ?? 100),
+        isTurbo: Boolean(s.isTurbo),
+        isDrifting: Boolean(s.isDrifting),
+        highBeams: highBeamsRef.current,
         escapeTimeRemainingSec:
           outcome.timeRemainingSec !== null ? Math.ceil(outcome.timeRemainingSec) : null,
       });
@@ -493,11 +551,19 @@ export function RoadWatchController({
       {/* Front headlights */}
       <mesh position={[-0.58, 0.92, 1.69]}>
         <boxGeometry args={[0.26, 0.16, 0.06]} />
-        <meshStandardMaterial color="#fff3c4" emissive="#ffe599" emissiveIntensity={0.9} />
+        <meshStandardMaterial
+          color="#fff3c4"
+          emissive="#ffe599"
+          emissiveIntensity={highBeams ? 2.4 : 0.9}
+        />
       </mesh>
       <mesh position={[0.58, 0.92, 1.69]}>
         <boxGeometry args={[0.26, 0.16, 0.06]} />
-        <meshStandardMaterial color="#fff3c4" emissive="#ffe599" emissiveIntensity={0.9} />
+        <meshStandardMaterial
+          color="#fff3c4"
+          emissive="#ffe599"
+          emissiveIntensity={highBeams ? 2.4 : 0.9}
+        />
       </mesh>
 
       {/* Rear taillights (brighter when braking) */}
